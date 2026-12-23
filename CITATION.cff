@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+message: "cite softgrep using this metadata."
+type: software
+title: "softgrep: zero-dependency c11, portable cuda, zero-import webassembly, and pure-kernel lean 4.37.1 search engine inside pure-softspace rooflines"
+abstract: "a zero-dependency c11, portable cuda (sm_75/sm_86), zero-import webassembly v1, and pure-kernel lean 4.37.1 search engine built strictly inside pure-softspace and pure-softerspace rooflines. unifies linked linux io_uring streaming, 128 b/iter avx2 rare-pair and vpshufb teddy multi-literal filtering, c5 t4 w^x regex jit and linear-time ReDoS-proof swar nfa, 2-level hwm1 vaults with transparent live inotify + l1 o(changed) incremental daemon routing, persistent incremental git time-travel vaults over meta-cavity-tower-2m, fused rtx 3070 cuda graph batch vault and myers fuzzy search (0 b gpu stack), zero-token binary golay [24,12,8] structural code-clone detection, freestanding zero-lut pure-c11 rfc-1951/1952 gzip/deflate and softshape .sshp zero-decompression search, sheaf-ipr transactional refactoring with exact n5 rollback, a 5,264 b l1d rv32i predicate filter vm, live multi-node libsoftdeck cluster sharding, a 14-tool zero-token mcp server, and 29 zero-sorry lean 4.37.1 proofs."
+authors:
+  - name: "aquarius lab"
+    website: "https://aquariuslab.org/"
+  - family-names: "numa"
+    given-names: "merlin"
+    affiliation: "aquarius lab"
+    alias: "@merlin_numa"
+version: "1.0.0"
+date-released: "2026-12-23"
+license: Apache-2.0
+url: "https://aquariuslab.org/"
+repository-code: "https://github.com/libdense/softgrep"
+keywords:
+  - softgrep
+  - hyperfactor-ipr
+  - pure-softspace
+  - search engine
+  - avx2
+  - io_uring
+  - cuda
+  - webassembly
+  - lean 4
+  - formal verification
+  - golay code
+  - fuzzy search
+  - sheaf-ipr
+  - mcp

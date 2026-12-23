@@ -1,0 +1,77 @@
+{
+  "passed": 14,
+  "total": 14,
+  "all_pass": true,
+  "gates": [
+    {
+      "gate": "lean_4_37_1_pure_kernel",
+      "pass": true,
+      "detail": "rc=0, forbidden=False"
+    },
+    {
+      "gate": "gcc_selftest",
+      "pass": true,
+      "detail": "pass=True, l1_ns=6.19, jit_us=12.72, rss_kb=1892"
+    },
+    {
+      "gate": "clang_selftest",
+      "pass": true,
+      "detail": "pass=True, l1_ns=9.42, jit_us=16.82, rss_kb=1424"
+    },
+    {
+      "gate": "asan_ubsan_selftest",
+      "pass": true,
+      "detail": "pass=True, l1_ns=22.29, jit_us=31.56, rss_kb=12312"
+    },
+    {
+      "gate": "cpu_zero_fma",
+      "pass": true,
+      "detail": "fma_insns=0"
+    },
+    {
+      "gate": "wasm32_zero_import_parity",
+      "pass": true,
+      "detail": "bytes=6448, imports=0, digest=0xeb32db30"
+    },
+    {
+      "gate": "outermost_meta_cavity_2m",
+      "pass": true,
+      "detail": "bloom2=98.44%, ns/world=3.15"
+    },
+    {
+      "gate": "daemon_bidirectional_hwm1_bus",
+      "pass": true,
+      "detail": "us/q=6.433, tamper=256/256"
+    },
+    {
+      "gate": "cuda_sm75_zero_ldgsts_zero_fma",
+      "pass": true,
+      "detail": "sm75_ldgsts=0, sm75_fma=0, sm86_fma=0"
+    },
+    {
+      "gate": "cuda_rtx3070_10g_l2_and_5phase",
+      "pass": true,
+      "detail": "l2_us=4.695, eff_TiB_s=2079.99, swarm_Gevals=96.5"
+    },
+    {
+      "gate": "mcp_zero_token_bridge",
+      "pass": true,
+      "detail": "rc=0, tools=14, status=PASS"
+    },
+    {
+      "gate": "head_to_head_rg_shootout_parity",
+      "pass": true,
+      "detail": "rc=0"
+    },
+    {
+      "gate": "adversarial_asan_bug_review_suite",
+      "pass": true,
+      "detail": "11/11 bug classes clean"
+    },
+    {
+      "gate": "softspace_oracle_v6_strict_zero_lut",
+      "pass": true,
+      "detail": "passed=31/31"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+bin/
+results/*.bc
+results/*.s
+*.o
+*.tmp
+__pycache__/
+*.pyc

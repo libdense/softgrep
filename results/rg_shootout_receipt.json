@@ -1,0 +1,247 @@
+{
+  "regime_1_raw_25mib_literal_dh0": {
+    "softgrep_ms": 4.354,
+    "rg_ms": 5.946,
+    "speedup_vs_rg": 1.37,
+    "hits": 20,
+    "exact_parity": true
+  },
+  "regime_1b_structured_regex_t4_jit": {
+    "softgrep_ms": 4.231,
+    "rg_ms": 6.215,
+    "speedup_vs_rg": 1.47,
+    "hits": 25,
+    "exact_parity": true
+  },
+  "regime_1c_1000files_linked_iouring_pool": {
+    "softgrep_ms": 3.744,
+    "rg_ms": 6.569,
+    "speedup_vs_rg": 1.75,
+    "hits": 20,
+    "exact_parity": true
+  },
+  "regime_2_multipattern_50k_200files_vpshufb_rib": {
+    "rib_pack_ms": 10.086,
+    "softgrep_cold_ms": 9.851,
+    "softgrep_presealed_ms": 3.473,
+    "rg_ms": 109.42,
+    "cold_speedup_vs_rg": 11.11,
+    "presealed_speedup_vs_rg": 31.51,
+    "softgrep_hits": 20,
+    "rg_hits": 20,
+    "exact_parity": true
+  },
+  "regime_3_vaulted_l1d_pyramid_and_live_inotify": {
+    "vault_build_ms": 32.507,
+    "vault_bytes": 110256,
+    "softgrep_vault_cli_ms": 1.732,
+    "live_daemon_query_us": 30.06,
+    "inotify_l1_refresh_us": 644.05,
+    "inotify_l1_seal_equiv": 1,
+    "rg_ms": 5.946,
+    "cli_speedup_vs_rg": 3.43,
+    "daemon_speedup_vs_rg": 197.8,
+    "hits": 20,
+    "exact_parity": true
+  },
+  "regime_4_bitsliced_1000_query_agent_batch": {
+    "softgrep_1000q_ms": 2.611,
+    "rg_10q_measured_ms": 70.96,
+    "rg_1000q_scaled_ms": 7096.0,
+    "speedup_vs_1000x_rg": 2717.7,
+    "batch_queries": 1000,
+    "total_hits": 200,
+    "chunk_query_pairs_pruned": 599800,
+    "exact_parity": true
+  },
+  "regime_5_zero_decomp_sshp_run64_32mib_vs_rg_z": {
+    "softgrep_sshp_ms": 1.155,
+    "rg_z_gz_ms": 74.919,
+    "speedup_vs_rg_z": 64.88,
+    "raw_bytes": 33554432,
+    "gz_bytes": 212395,
+    "sshp_bytes": 6248,
+    "compression_vs_raw": 5370.4,
+    "tiles_total": 65536,
+    "tiles_skipped": 65504,
+    "matches": 32,
+    "rg_z_matches": 32,
+    "exact_parity": true
+  },
+  "regime_6_fuzzy_k2_0fn_cpu_vault_gpu": {
+    "softgrep_1pass_avx2_ms": 6.741,
+    "softgrep_vaulted_ms": 1.702,
+    "gpu_myers_ms": 0.0455,
+    "gpu_myers_gb_s": 46.06,
+    "hits": 10,
+    "vault_hits": 10,
+    "exact_parity": true
+  },
+  "regime_7_redos_linear_immunity": {
+    "softgrep_ms": 0.975,
+    "rg_ms": 2.529,
+    "speedup_vs_rg": 2.59,
+    "softgrep_rc": 1,
+    "rg_rc": 1
+  },
+  "regime_8_rtx3070_16g_l1d_and_10g_l2_and_daemon": {
+    "gpu_16g_l1d_super_us": 2.939,
+    "gpu_16g_effective_tib_s": 5316.65,
+    "gpu_10g_l2_scan_us": 4.695,
+    "gpu_10g_effective_tib_s": 2079.99,
+    "gpu_swarm_gevals_s": 88.82,
+    "daemon_10k_queries_ms": 64.96,
+    "daemon_us_per_query": 6.496
+  },
+  "regime_9_outermost_65536_worlds": {
+    "max_worlds_capacity": 8388608,
+    "ns_per_world_probe": 3.29,
+    "bloom2_fast_hit_pct": 98.44,
+    "n5_unwind_memcmp_zero": 1,
+    "mdl_dummy_rejected": 64
+  },
+  "regime_10_tier2_wins_5_to_8": {
+    "win5_replace_tx_nc_rollback": {
+      "files_scanned": 4,
+      "files_modified": 0,
+      "replacements_total": 4,
+      "sheaf_edges_checked": 3,
+      "sheaf_h1_cocycles": 1,
+      "committed": 0,
+      "n5_rollback_exact": 1
+    },
+    "win5_replace_tx_sheaf_commit": {
+      "files_scanned": 4,
+      "files_modified": 4,
+      "replacements_total": 4,
+      "sheaf_edges_checked": 3,
+      "sheaf_h1_cocycles": 0,
+      "committed": 1,
+      "n5_rollback_exact": 1
+    },
+    "win5_ok": true,
+    "win6_git_worlds": {
+      "commits_indexed": 64,
+      "commits_appended": 0,
+      "commits_matching": 8,
+      "bloom2_fast_skips": 56,
+      "cache_hit": 1,
+      "sync_ms": 1.999,
+      "query_ms": 0.0051,
+      "first_commit_sha": "247bf3560de1",
+      "latest_commit_sha": "a9e13e8f6515",
+      "n5_unwind_exact": 1
+    },
+    "win6_git_worlds_cli_ms": 3.057,
+    "win6_git_log_s_ms": 6.056,
+    "win6_query_speedup_vs_git_log_s": 1187.4,
+    "win6_git_log_s_commits": 9,
+    "win6_ok": true,
+    "win7_gpu_real_vault": {
+      "mode": "vault_gpu",
+      "chunks_total": 600,
+      "gpu_survivors": 20,
+      "cpu_survivors": 20,
+      "gpu_scan_us": 5.586,
+      "vram_mib": 0.073,
+      "cpu_gpu_parity_ok": 1
+    },
+    "win7_gpu_real_fuzzy": {
+      "mode": "fuzzy_gpu",
+      "lines": 26896,
+      "bytes": 2272480,
+      "max_k": 2,
+      "gpu_hits": 16,
+      "cpu_hits": 16,
+      "gpu_ms": 0.0312,
+      "cpu_gpu_parity_ok": 1
+    },
+    "win7_ok": true,
+    "win8_symbols": {
+      "symbols_defined": 129,
+      "include_edges": 117
+    },
+    "win8_callers": {
+      "symbol": "sg_tier0_find_next",
+      "call_sites": 15
+    },
+    "win8_rv32_filtered_hits": 2,
+    "win8_shard0": {
+      "node_id": 0,
+      "num_nodes": 2,
+      "assigned_files": 100,
+      "matches": 10
+    },
+    "win8_shard1": {
+      "node_id": 1,
+      "num_nodes": 2,
+      "assigned_files": 100,
+      "matches": 10
+    },
+    "win8_shard0_resume_0_rework": {
+      "node_id": 0,
+      "num_nodes": 2,
+      "assigned_files": 0,
+      "matches": 10
+    },
+    "win8_ok": true
+  },
+  "regime_11_v5_v6_tier1_and_tier2_wins": {
+    "t1_1_transparent_watch_ms": 1.433,
+    "t1_1_speedup_vs_rg": 4.15,
+    "t1_1_live_edit_hits": 1,
+    "t1_1_ok": true,
+    "t1_2_gitw_warm_cli_ms": 3.057,
+    "t1_2_gitw_cli_speedup_vs_git_log_s": 1.98,
+    "t1_2_gitw_incremental": {
+      "commits_indexed": 66,
+      "commits_appended": 2,
+      "commits_matching": 9,
+      "bloom2_fast_skips": 57,
+      "cache_hit": 0,
+      "sync_ms": 4.976,
+      "query_ms": 0.004,
+      "first_commit_sha": "247bf3560de1",
+      "latest_commit_sha": "5e616cb1b56d",
+      "n5_unwind_exact": 1
+    },
+    "t1_3_teddy_16alt_ms": 4.485,
+    "t1_3_rg_16alt_ms": 6.764,
+    "t1_3_teddy_speedup_vs_rg": 1.51,
+    "t1_3_ok": true,
+    "t1_4_dropin_rg_ux_ok": true,
+    "t2_5_gpu_batch_1000q": {
+      "mode": "vault_batch_gpu",
+      "chunks": 600,
+      "queries": 1000,
+      "gpu_surv_pairs": 200,
+      "cpu_surv_pairs": 200,
+      "gpu_batch_ms": 0.5498,
+      "gpu_gpairs_s": 1.09,
+      "cpu_gpu_parity_ok": 1
+    },
+    "t2_5_ok": true,
+    "t2_6_golay_clones": {
+      "funcs_scanned": 4,
+      "clone_clusters": 1,
+      "cloned_funcs_total": 3,
+      "exact_matches": 0,
+      "golay_snapped_matches": 2
+    },
+    "t2_6_ok": true,
+    "t2_7_pure_c11_gzip_ms": 266.654,
+    "t2_7_gzip_sidecar_skip_ms": 1.281,
+    "t2_7_sidecar_speedup_vs_rg_z": 58.5,
+    "t2_7_ok": true,
+    "t2_8_cluster_fanout": {
+      "nodes_total": 2,
+      "nodes_succeeded": 2,
+      "total_assigned_files": 200,
+      "total_matches": 20,
+      "all_receipts_verified": 1,
+      "wall_ms": 5.438
+    },
+    "t2_8_ok": true
+  },
+  "all_parity_passed": true
+}
