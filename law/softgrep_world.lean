@@ -94,6 +94,8 @@ world softgrep_world closed where
     -- L1 128-bit additive carrier contribution (bit-exact with sg_l1_carrier_contrib)
     sgw_l1_a(w0, w1, idx, k0) = (sgw_u32(w0) | shll(sgw_u32(w1), 32)) ^ k0 ^ mull(sgw_u32(idx), -7046029254386353131)
     sgw_l1_b(w2, w3, idx, k1) = (sgw_u32(w2) | shll(sgw_u32(w3), 32)) ^ k1 ^ mull(sgw_u32(idx), -4658895280553007687)
+    sgw_l1_lo_k(w0, w1, w2, w3, ki0, ki1) = sgw_sm64(((sgw_u32(w0) | shll(sgw_u32(w1), 32)) ^ ki0) ^ sgw_rotl64((sgw_u32(w2) | shll(sgw_u32(w3), 32)) ^ ki1, 17))
+    sgw_l1_hi_k(w0, w1, w2, w3, ki0, ki1) = sgw_sm64(((sgw_u32(w2) | shll(sgw_u32(w3), 32)) ^ ki1) ^ sgw_rotl64((sgw_u32(w0) | shll(sgw_u32(w1), 32)) ^ ki0, 29))
     sgw_l1_lo(w0, w1, w2, w3, idx, k0, k1) = sgw_sm64(sgw_l1_a(w0, w1, idx, k0) ^ sgw_rotl64(sgw_l1_b(w2, w3, idx, k1), 17))
     sgw_l1_hi(w0, w1, w2, w3, idx, k0, k1) = sgw_sm64(sgw_l1_b(w2, w3, idx, k1) ^ sgw_rotl64(sgw_l1_a(w0, w1, idx, k0), 29))
 
@@ -229,14 +231,16 @@ law sg_hwm1_frame_seal_law(hdr_meta, seq_id, payload_len, arg0_lo, arg0_hi, arg1
 
 /-- 1c. L1 20 B O(changed) incremental seal toggle (`_back` = exact inverse toggle). -/
 law sg_l1_toggle_law(idx, dw0, dw1, dw2, dw3, k0, k1) of softgrep_world {
-  digest_lo[0] -= sgw_l1_lo(slab_w0[0], slab_w1[0], slab_w2[0], slab_w3[0], idx, k0, k1)
-  digest_hi[0] -= sgw_l1_hi(slab_w0[0], slab_w1[0], slab_w2[0], slab_w3[0], idx, k0, k1)
+  let ki0 = k0 ^ mull(sgw_u32(idx), -7046029254386353131)
+  let ki1 = k1 ^ mull(sgw_u32(idx), -4658895280553007687)
+  digest_lo[0] -= sgw_l1_lo_k(slab_w0[0], slab_w1[0], slab_w2[0], slab_w3[0], ki0, ki1)
+  digest_hi[0] -= sgw_l1_hi_k(slab_w0[0], slab_w1[0], slab_w2[0], slab_w3[0], ki0, ki1)
   slab_w0[0] ^= sgw_u32(dw0)
   slab_w1[0] ^= sgw_u32(dw1)
   slab_w2[0] ^= sgw_u32(dw2)
   slab_w3[0] ^= sgw_u32(dw3)
-  digest_lo[0] += sgw_l1_lo(slab_w0[0], slab_w1[0], slab_w2[0], slab_w3[0], idx, k0, k1)
-  digest_hi[0] += sgw_l1_hi(slab_w0[0], slab_w1[0], slab_w2[0], slab_w3[0], idx, k0, k1)
+  digest_lo[0] += sgw_l1_lo_k(slab_w0[0], slab_w1[0], slab_w2[0], slab_w3[0], ki0, ki1)
+  digest_hi[0] += sgw_l1_hi_k(slab_w0[0], slab_w1[0], slab_w2[0], slab_w3[0], ki0, ki1)
 }
 
 /-- 1d. MetaCavityTower2M / git-worlds N2/N5 sparse XOR delta splice (`_back` = exact memcmp == 0 unwind). -/

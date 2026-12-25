@@ -36,12 +36,21 @@
 #define SG_GPU_AUTH_K0      0x53474750554B30ULL
 #define SG_GPU_AUTH_K1      0x9E3779B97F4A7C15ULL
 
+/* Warp-uniform HWM1 inbound verification: verify once on lane 0 and broadcast via __shfl_sync */
+__device__ static inline int sg_gpu_verify_warp_uniform(const SgHwm1BusFrame32 *req) {
+    int ok = 0;
+    if ((threadIdx.x & 31u) == 0u) {
+        ok = sg_hwm1_frame_verify_inbound(req, SG_GPU_AUTH_K0, SG_GPU_AUTH_K1);
+    }
+    return __shfl_sync(0xFFFFFFFFu, ok, 0);
+}
+
 /* v2.0 Level-0 16 KiB L1d Super-Block Pyramid Kernel: scans 1,024 x 16 B (= 16.0 GiB!) in ~1.5 us! */
 __global__ void __launch_bounds__(SG_GPU_THREADS, 4)
 sg_scan_16g_l1d_super_kernel(const SgChunkSig16 * __restrict__ supers, uint32_t n_supers,
                              uint64_t pat_mask, uint8_t pat_min, uint8_t pat_max,
                              SgHwm1BusFrame32 req, uint32_t * __restrict__ out_sup_hits) {
-    if (!sg_hwm1_frame_verify_inbound(&req, SG_GPU_AUTH_K0, SG_GPU_AUTH_K1)) return;
+    if (!sg_gpu_verify_warp_uniform(&req)) return;
     uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     uint32_t hit = 0u;
     if (i < n_supers) {
@@ -73,7 +82,8 @@ __host__ __device__ static inline uint32_t sg_gpu_myers_fuzzy_line(uint32_t line
 
     for (uint32_t j = 0u; j < 64u; ++j) {
         uint32_t v26 = line_id + j * 7u;
-        uint32_t q26 = v26 / 26u;
+        /* Exact Barrett div-by-26 for all v26 < 2^31 (0 hardware/software divisions!) */
+        uint32_t q26 = (uint32_t)(((uint64_t)v26 * 0x4EC4EC4FULL) >> 35u);
         uint8_t c = (uint8_t)('a' + (v26 - q26 * 26u));
         if (inject_typo && j >= 16u && j < 31u) {
             /* "softspase_oracl" (1 sub + 1 del = exact edit distance 2!) */
@@ -118,7 +128,7 @@ __host__ __device__ static inline uint32_t sg_gpu_myers_fuzzy_line(uint32_t line
 __global__ void __launch_bounds__(SG_GPU_THREADS, 4)
 sg_gpu_fuzzy_myers_kernel(uint32_t n_lines, SgHwm1BusFrame32 req,
                           uint32_t * __restrict__ out_fuzzy_hits) {
-    if (!sg_hwm1_frame_verify_inbound(&req, SG_GPU_AUTH_K0, SG_GPU_AUTH_K1)) return;
+    if (!sg_gpu_verify_warp_uniform(&req)) return;
     uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
     uint32_t stride = gridDim.x * blockDim.x;
     uint32_t local = 0u;
@@ -149,7 +159,8 @@ __host__ __device__ static inline uint32_t sg_eval_candidate_5phase(
      *   -  6% repairable defect candidates (N2 sparse XOR patch fixes them!)
      *   -  4% fatal/Byzantine negative controls (MUST be 100% quarantined!) */
     uint64_t h = sg_splitmix64((uint64_t)cid ^ seed);
-    uint64_t q100 = h / 100ULL;
+    /* Exact 64-bit Barrett div-by-100: floor((h>>2) * ceil(2^68/25) / 2^68) == h / 100 for all u64 */
+    uint64_t q100 = (uint64_t)glean_mulhi64((int64_t)(h >> 2u), (int64_t)0xA3D70A3D70A3D70BULL) >> 4u;
     uint32_t bucket = (uint32_t)(h - q100 * 100ULL);
     uint32_t defect_mask = 0u;
     uint32_t is_fatal = 0u;
@@ -266,22 +277,19 @@ __global__ void sg_synth_10g_l2_sigs_kernel(SgChunkSig16 *sigs, uint32_t n_chunk
     sigs[i] = s;
 }
 
-/* Fused L2-Resident 10 GiB Signature Scan Kernel (0 cudaMemset, __syncthreads_and vacuum skip) */
-__global__ void __launch_bounds__(SG_GPU_THREADS, 4)
+/* Fused L2-Resident 10 GiB Signature Scan Kernel (0 cudaMemset, __ballot_sync vacuum skip) */
+__global__ void GLEAN_CUDA_LAUNCH_BOUNDS
 sg_scan_10g_l2_kernel(const SgChunkSig16 * __restrict__ sigs, uint32_t n_chunks,
                       uint64_t pat_mask, uint8_t pat_min, uint8_t pat_max,
                       SgHwm1BusFrame32 req,
                       uint32_t * __restrict__ out_hits,
                       uint32_t * __restrict__ out_rejected) {
+    int auth_ok = sg_gpu_verify_warp_uniform(&req);
     /* Reset accumulators inside graph (0 cudaMemset calls!) */
     if (blockIdx.x == 0 && threadIdx.x == 0) {
-        if (!sg_hwm1_frame_verify_inbound(&req, SG_GPU_AUTH_K0, SG_GPU_AUTH_K1)) {
-            out_rejected[0] = 1u;
-            return;
-        }
-        out_rejected[0] = 0u;
+        out_rejected[0] = auth_ok ? 0u : 1u;
     }
-    if (!sg_hwm1_frame_verify_inbound(&req, SG_GPU_AUTH_K0, SG_GPU_AUTH_K1)) return;
+    if (!auth_ok) return;
 
     uint32_t stride = gridDim.x * blockDim.x;
     uint32_t local_hits = 0u;
@@ -313,7 +321,7 @@ sg_scan_10g_l2_kernel(const SgChunkSig16 * __restrict__ sigs, uint32_t n_chunks,
 }
 
 /* Fused 5-Phase SwarmChamber Verification Kernel (Phase 1 + 2a + 2b + 2c, 0 B stack) */
-__global__ void __launch_bounds__(SG_GPU_THREADS, 4)
+__global__ void GLEAN_CUDA_LAUNCH_BOUNDS
 sg_swarmchamber_5phase_kernel(uint32_t n_cands, uint64_t seed, uint64_t pat_mask,
                               SgHwm1BusFrame32 req,
                               uint32_t * __restrict__ out_clean,
@@ -321,7 +329,7 @@ sg_swarmchamber_5phase_kernel(uint32_t n_cands, uint64_t seed, uint64_t pat_mask
                               uint32_t * __restrict__ out_quarantined,
                               uint64_t * __restrict__ out_evals,
                               uint32_t * __restrict__ out_xor_digest) {
-    if (!sg_hwm1_frame_verify_inbound(&req, SG_GPU_AUTH_K0, SG_GPU_AUTH_K1)) return;
+    if (!sg_gpu_verify_warp_uniform(&req)) return;
 
     uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
     uint32_t stride = gridDim.x * blockDim.x;

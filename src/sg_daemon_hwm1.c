@@ -51,9 +51,9 @@ static double sg_dnow_us(void) {
     return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec * 1e-3;
 }
 
-static int sg_daemon_handle_frame(const SgHwm1BusFrame32 *in_req, SgHwm1BusFrame32 *out_resp,
-                                  const SgChunkSig16 *sigs, uint32_t n_sigs,
-                                  uint32_t *tamper_count) {
+static __attribute__((noinline)) int sg_daemon_handle_frame(
+    const SgHwm1BusFrame32 *in_req, SgHwm1BusFrame32 *out_resp,
+    const SgChunkSig16 *sigs, uint32_t n_sigs, uint32_t *tamper_count) {
     memset(out_resp, 0, sizeof(*out_resp));
     if (!sg_hwm1_frame_verify_inbound(in_req, SG_BUS_K0, SG_BUS_K1)) {
         if (tamper_count) (*tamper_count)++;
@@ -113,7 +113,7 @@ static int sg_daemon_handle_frame(const SgHwm1BusFrame32 *in_req, SgHwm1BusFrame
 }
 
 /* Live inotify + L1 O(changed) incremental dirty-file vault refresh test on a real directory */
-static int sg_daemon_run_inotify_watch_test(const char *watch_dir) {
+static __attribute__((noinline)) int sg_daemon_run_inotify_watch_test(const char *watch_dir) {
 #if SG_HAS_INOTIFY
     int ifd = inotify_init1(IN_NONBLOCK);
     if (ifd < 0) return 1;
@@ -168,7 +168,7 @@ static int sg_daemon_run_inotify_watch_test(const char *watch_dir) {
     if (nw <= 0) { close(ifd); munmap(live_blooms, blooms_sz); munmap(fbuf, 262144u); return 6; }
 
     /* Read kernel inotify event & execute O(changed) single-file L1 incremental refresh! */
-    uint8_t evbuf[1024];
+    uint8_t evbuf[512];
     ssize_t evn = read(ifd, evbuf, sizeof(evbuf));
     close(ifd);
     int got_inotify = 0;
@@ -280,7 +280,7 @@ static int sg_d_read_all(int fd, void *buf, size_t len) {
 }
 
 /* Win #1: Live resident `softgrepd --serve DIR SOCK` with Linux `inotify` + L1 O(changed) refresh */
-static int sg_daemon_serve_dir(const char *watch_dir, const char *sock_path) {
+static __attribute__((noinline)) int sg_daemon_serve_dir(const char *watch_dir, const char *sock_path) {
     const uint32_t max_files = 4096u;
     size_t blooms_sz = (size_t)max_files * sizeof(SgChunkBloom128);
     size_t names_sz = (size_t)max_files * 128u;

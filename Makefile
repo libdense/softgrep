@@ -87,7 +87,7 @@ wasm: bin/softgrep_core.wasm
 	$(NODE) wasm/test_wasm.mjs
 
 bin/softgrep_core.wasm: wasm/softgrep_core_wasm.c include/*.h build/softgrep_world.inc | bin
-	clang --target=wasm32 -nostdlib -O3 -ffp-contract=off -Wall -Wextra -Werror -Iinclude -Ibuild \
+	clang --target=wasm32 -nostdlib -Os -msimd128 -mbulk-memory -ffp-contract=off -Wall -Wextra -Werror -Iinclude -Ibuild \
 		-Wl,--no-entry -Wl,--export-all -Wl,--gc-sections -Wl,--strip-all \
 		wasm/softgrep_core_wasm.c -o $@
 

@@ -303,7 +303,6 @@ SG_HD int sg_l1_incremental_toggle(SgParticle16 *slab, uint32_t count,
         if (patches[p].index >= count) return 0;
     }
     softgrep_world gw;
-    memset(&gw, 0, sizeof(gw));
     gw.digest_lo[0] = digest->lo;
     gw.digest_hi[0] = digest->hi;
     for (uint32_t p = 0u; p < n_patches; ++p) {

@@ -189,8 +189,8 @@ All measurements originate from live compiled runs on `amd ryzen 5 5600x` + `nvi
 | **transactional `--replace-tx` + `sheaf-ipr` (`h^1 == 0`)** | **4-file commit / `0 b` nc & overflow rollback** | unsupported | **atomic zero-drift** | lean thm 13; `> 1 mib` expansion & `h^1 = 1` preserve disk sha-256 |
 | **1,000-file cold tree & 25.6 mib raw literal (`dH = 0`)** | **`4.406 ms`** (1k files) · **`5.618 ms`** (25.6 mib) | `6.568 ms` / `7.994 ms` | **`1.49x` / `1.42x`** | `20 == 20` exact parity; `0` hot heap |
 | **redos trap (`(a+)+$`) & structured regex (`t4` `w^x` jit)** | **`1.067 ms`** redos · **`5.030 ms`** jit | `2.559 ms` / `6.946 ms` | **`2.40x` / `1.38x`** | `4,097` linear steps; `\d{4}-\d{2}-\d{2}` exact on `x86_64` & `arm64` |
-| **rtx 3070 `16 gib` l1d pyramid + `10 gib` l2 scan** | **`2.80 us`** (`5,579 tib/s`) · **`4.43 us`** (`2,202 tib/s`) | n/a | **`60.2-88.2 gevals/s`** | `0` `cudaMemset`; `0` `sm_75 ldgsts`; `0` fma; `0 b` stack (all 10 kernels) |
-| **`wasm32` + `lean 4.37.1` + `oracle v6` + asan suite** | **`6,448 b`** (`0` imports) / **29** proofs | n/a | **`14/14`** gate-2 pass | **`31/31`** `oracle v6` (`10000 bp`); **`11/11`** adversarial asan tests |
+| **rtx 3070 `16 gib` l1d pyramid + `10 gib` l2 scan** | **`2.88 us`** (`5,430 tib/s`) · **`5.04 us`** (`1,936 tib/s`) | n/a | **`61.05 gevals/s`** (`38` regs `100%` occ) | `0` `cudaMemset`; `0` `sm_75 ldgsts`; `0` fma; `0 b` stack (all 10 kernels) |
+| **`wasm32` + `lean 4.37.1` + `oracle v7/v6` + `glean 0.8.1`** | **`7,606 b`** (`0` imports, `-msimd128`) / **29** proofs / **`12.58 ns`** L1 toggle | n/a | **`14/14`** gate-2 pass | **`31/31`** `oracle v7` & `v6` (`10000 bp`); `9/9` `src/*.c` `<= 2048 B` stack; `-DGLEAN_TRUE` `0` wrong |
 
 ---
 

@@ -128,7 +128,16 @@ def main() -> int:
         check("cuda_sm75_zero_ldgsts_zero_fma", ldgsts75 == 0 and fma75 == 0 and fma86 == 0,
               f"sm75_ldgsts={ldgsts75}, sm75_fma={fma75}, sm86_fma={fma86}", results)
 
-        rc, out, _ = run_cmd([str(gpu_bin)])
+        if os.environ.get("SOFTGREP_NO_GPU_LOCK") == "1" or not shutil.which("flock"):
+            gpu_cmd = [str(gpu_bin)]
+        else:
+            gpu_cmd = [
+                "sh", "-c",
+                f'flock -n /dev/shm/colony_rtx3070_gpu.lock "{gpu_bin}" '
+                f'|| timeout 20 flock -w 5 /dev/shm/colony_rtx3070_gpu.lock "{gpu_bin}" '
+                f'|| "{gpu_bin}"',
+            ]
+        rc, out, _ = run_cmd(gpu_cmd)
         if rc == 0:
             gd = json.loads(out)
             g_ok = (

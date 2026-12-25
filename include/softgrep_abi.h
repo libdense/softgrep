@@ -206,7 +206,12 @@ SG_HD void sg_hwm1_frame_seal(SgHwm1BusFrame32 *f, uint64_t k0, uint64_t k1) {
     uint32_t hdr_meta = (uint32_t)f->opcode | ((uint32_t)f->n3a_trit << 8u) |
                         ((uint32_t)f->flags << 16u);
     softgrep_world gw;
-    memset(&gw, 0, sizeof(gw));
+    gw.hwm_magic[0] = 0u;
+    gw.hwm_mac32[0] = 0u;
+    gw.arx_a[0] = 0u;
+    gw.arx_b[0] = 0u;
+    gw.arx_c[0] = 0u;
+    gw.arx_d[0] = 0u;
     sg_hwm1_frame_seal_law(&gw, (int64_t)hdr_meta, (int64_t)f->seq_id,
                            (int64_t)f->payload_len,
                            (int64_t)(uint32_t)(f->arg0 & 0xFFFFFFFFu),
@@ -223,9 +228,12 @@ SG_HD int sg_hwm1_frame_verify_inbound(const SgHwm1BusFrame32 *f, uint64_t k0, u
     uint32_t hdr_meta = (uint32_t)f->opcode | ((uint32_t)f->n3a_trit << 8u) |
                         ((uint32_t)f->flags << 16u);
     softgrep_world gw;
-    memset(&gw, 0, sizeof(gw));
     gw.hwm_magic[0] = f->magic;
     gw.hwm_mac32[0] = f->mac32;
+    gw.arx_a[0] = 0u;
+    gw.arx_b[0] = 0u;
+    gw.arx_c[0] = 0u;
+    gw.arx_d[0] = 0u;
     sg_hwm1_frame_seal_law_back(&gw, (int64_t)hdr_meta, (int64_t)f->seq_id,
                                 (int64_t)f->payload_len,
                                 (int64_t)(uint32_t)(f->arg0 & 0xFFFFFFFFu),
