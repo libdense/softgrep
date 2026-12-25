@@ -218,12 +218,18 @@ SG_HD void sg_meta_apply_or_unwind_world(const SgMetaCavityBank2M *bank,
                                          const SgCavityTree16K *l1,
                                          uint32_t l2_root_id, uint32_t l1_node_id,
                                          uint64_t *slab_words, uint32_t n_words) {
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
     uint32_t cur_r = l2_root_id;
     for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_r != 0xFFFFFFFFu; ++step) {
         const SgMetaRoot64 *rr = &bank->roots[cur_r];
         uint32_t nd = rr->n3a_and_ndeltas & 3u;
         for (uint32_t k = 0u; k < nd; ++k) {
-            if (rr->limb_idx[k] < n_words) slab_words[rr->limb_idx[k]] ^= rr->xor_mask[k];
+            if (rr->limb_idx[k] < n_words) {
+                gw.meta_word[0] = slab_words[rr->limb_idx[k]];
+                sg_meta_delta_splice_law(&gw, (int64_t)rr->xor_mask[k], 0, 0);
+                slab_words[rr->limb_idx[k]] = gw.meta_word[0];
+            }
         }
         cur_r = rr->parent_root_id;
     }
@@ -232,7 +238,11 @@ SG_HD void sg_meta_apply_or_unwind_world(const SgMetaCavityBank2M *bank,
         const SgCavityNode64 *nn = &l1->nodes[cur_n];
         uint32_t nd = nn->n3a_and_ndeltas & 3u;
         for (uint32_t k = 0u; k < nd; ++k) {
-            if (nn->limb_idx[k] < n_words) slab_words[nn->limb_idx[k]] ^= nn->xor_mask[k];
+            if (nn->limb_idx[k] < n_words) {
+                gw.meta_word[0] = slab_words[nn->limb_idx[k]];
+                sg_meta_delta_splice_law(&gw, (int64_t)nn->xor_mask[k], 0, 0);
+                slab_words[nn->limb_idx[k]] = gw.meta_word[0];
+            }
         }
         cur_n = nn->parent_node_id;
     }
@@ -249,11 +259,13 @@ typedef struct {
 
 SG_HD SgSealDigest128 sg_l1_carrier_contrib(const SgParticle16 *c, uint32_t idx,
                                             uint64_t k0, uint64_t k1) {
-    uint64_t a = ((uint64_t)c->w[0] | ((uint64_t)c->w[1] << 32u)) ^ k0 ^ ((uint64_t)idx * 0x9E3779B97F4A7C15ULL);
-    uint64_t b = ((uint64_t)c->w[2] | ((uint64_t)c->w[3] << 32u)) ^ k1 ^ ((uint64_t)idx * 0xBF58476D1CE4E5B9ULL);
     SgSealDigest128 d;
-    d.lo = sg_splitmix64(a ^ sg_rotl64(b, 17u));
-    d.hi = sg_splitmix64(b ^ sg_rotl64(a, 29u));
+    d.lo = (uint64_t)sgw_l1_lo((int64_t)c->w[0], (int64_t)c->w[1],
+                               (int64_t)c->w[2], (int64_t)c->w[3],
+                               (int64_t)idx, (int64_t)k0, (int64_t)k1);
+    d.hi = (uint64_t)sgw_l1_hi((int64_t)c->w[0], (int64_t)c->w[1],
+                               (int64_t)c->w[2], (int64_t)c->w[3],
+                               (int64_t)idx, (int64_t)k0, (int64_t)k1);
     return d;
 }
 
@@ -268,22 +280,34 @@ SG_HD SgSealDigest128 sg_l1_full_seal(const SgParticle16 *slab, uint32_t count,
     return acc;
 }
 
-/* O(changed) in-place 20 B togglePatch: exact involution & matches full_seal bit-for-bit! */
+/* O(changed) in-place 20 B togglePatch via pure glean `sg_l1_toggle_law`:
+ * exact involution & matches full_seal bit-for-bit! */
 SG_HD int sg_l1_incremental_toggle(SgParticle16 *slab, uint32_t count,
                                    SgSealDigest128 *digest,
                                    const SgIncSealEntry20 *patches, uint32_t n_patches,
                                    uint64_t k0, uint64_t k1) {
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    gw.digest_lo[0] = digest->lo;
+    gw.digest_hi[0] = digest->hi;
     for (uint32_t p = 0u; p < n_patches; ++p) {
         uint32_t idx = patches[p].index;
         if (idx >= count) return 0; /* Fail-closed OOB rejection */
-        SgSealDigest128 old_c = sg_l1_carrier_contrib(&slab[idx], idx, k0, k1);
-        for (uint32_t w = 0u; w < 4u; ++w) {
-            slab[idx].w[w] ^= patches[p].delta_w[w];
-        }
-        SgSealDigest128 new_c = sg_l1_carrier_contrib(&slab[idx], idx, k0, k1);
-        digest->lo = digest->lo - old_c.lo + new_c.lo;
-        digest->hi = digest->hi - old_c.hi + new_c.hi;
+        gw.slab_w0[0] = slab[idx].w[0];
+        gw.slab_w1[0] = slab[idx].w[1];
+        gw.slab_w2[0] = slab[idx].w[2];
+        gw.slab_w3[0] = slab[idx].w[3];
+        sg_l1_toggle_law(&gw, (int64_t)idx,
+                         (int64_t)patches[p].delta_w[0], (int64_t)patches[p].delta_w[1],
+                         (int64_t)patches[p].delta_w[2], (int64_t)patches[p].delta_w[3],
+                         (int64_t)k0, (int64_t)k1);
+        slab[idx].w[0] = gw.slab_w0[0];
+        slab[idx].w[1] = gw.slab_w1[0];
+        slab[idx].w[2] = gw.slab_w2[0];
+        slab[idx].w[3] = gw.slab_w3[0];
     }
+    digest->lo = gw.digest_lo[0];
+    digest->hi = gw.digest_hi[0];
     return 1;
 }
 

@@ -11,17 +11,17 @@
     {
       "gate": "gcc_selftest",
       "pass": true,
-      "detail": "pass=True, l1_ns=6.19, jit_us=12.72, rss_kb=1892"
+      "detail": "pass=True, l1_ns=6.77, jit_us=12.55, rss_kb=1852"
     },
     {
       "gate": "clang_selftest",
       "pass": true,
-      "detail": "pass=True, l1_ns=9.42, jit_us=16.82, rss_kb=1424"
+      "detail": "pass=True, l1_ns=6.19, jit_us=18.89, rss_kb=1404"
     },
     {
       "gate": "asan_ubsan_selftest",
       "pass": true,
-      "detail": "pass=True, l1_ns=22.29, jit_us=31.56, rss_kb=12312"
+      "detail": "pass=True, l1_ns=23.67, jit_us=195.41, rss_kb=16572"
     },
     {
       "gate": "cpu_zero_fma",
@@ -31,17 +31,17 @@
     {
       "gate": "wasm32_zero_import_parity",
       "pass": true,
-      "detail": "bytes=6448, imports=0, digest=0xeb32db30"
+      "detail": "bytes=7725, imports=0, digest=0xeb32db30"
     },
     {
       "gate": "outermost_meta_cavity_2m",
       "pass": true,
-      "detail": "bloom2=98.44%, ns/world=3.15"
+      "detail": "bloom2=98.44%, ns/world=5.49"
     },
     {
       "gate": "daemon_bidirectional_hwm1_bus",
       "pass": true,
-      "detail": "us/q=6.433, tamper=256/256"
+      "detail": "us/q=7.229, tamper=256/256"
     },
     {
       "gate": "cuda_sm75_zero_ldgsts_zero_fma",
@@ -51,7 +51,7 @@
     {
       "gate": "cuda_rtx3070_10g_l2_and_5phase",
       "pass": true,
-      "detail": "l2_us=4.695, eff_TiB_s=2079.99, swarm_Gevals=96.5"
+      "detail": "l2_us=4.96, eff_TiB_s=1968.88, swarm_Gevals=53.14"
     },
     {
       "gate": "mcp_zero_token_bridge",

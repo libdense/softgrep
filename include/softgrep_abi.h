@@ -17,6 +17,8 @@
 #include <string.h>
 #endif
 
+#include "../build/softgrep_world.inc"
+
 #ifdef __CUDACC__
 #define SG_HD __host__ __device__ static inline
 #else
@@ -179,20 +181,14 @@ SG_HD uint64_t sg_splitmix64(uint64_t x) {
     return x ^ (x >> 31u);
 }
 
-/* Keyed ARX IMP-3 MAC32 over 4 x uint32_t words (0 LUTs, 0 FMA, 128/128 tamper catch) */
+/* Keyed ARX IMP-3 MAC32 over 4 x uint32_t words via pure glean Bennett braid (0 LUTs, 0 FMA) */
 SG_HD uint32_t sg_imp3_mac32_words(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3,
                                    uint64_t k0, uint64_t k1) {
-    uint32_t a = w0 ^ (uint32_t)(k0 & 0xFFFFFFFFu);
-    uint32_t b = w1 ^ (uint32_t)(k0 >> 32u);
-    uint32_t c = w2 ^ (uint32_t)(k1 & 0xFFFFFFFFu) ^ 0x9E3779B9u;
-    uint32_t d = w3 ^ (uint32_t)(k1 >> 32u) ^ 0x85EBCA6Bu;
-    for (uint32_t r = 0u; r < 4u; ++r) {
-        a += b; d ^= a; d = sg_rotl32(d, 16u);
-        c += d; b ^= c; b = sg_rotl32(b, 12u);
-        a += b; d ^= a; d = sg_rotl32(d, 8u);
-        c += d; b ^= c; b = sg_rotl32(b, 7u);
-    }
-    return a ^ b ^ c ^ d;
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    sg_imp3_mac32_law(&gw, (int64_t)w0, (int64_t)w1, (int64_t)w2, (int64_t)w3,
+                      (int64_t)k0, (int64_t)k1);
+    return gw.mac32_out[0];
 }
 
 /* Compute exact MAC32 over all 28 non-MAC bytes of SgHwm1BusFrame32 */
@@ -207,16 +203,35 @@ SG_HD uint32_t sg_hwm1_frame_mac32(const SgHwm1BusFrame32 *f, uint64_t k0, uint6
 }
 
 SG_HD void sg_hwm1_frame_seal(SgHwm1BusFrame32 *f, uint64_t k0, uint64_t k1) {
-    f->magic = SG_MAGIC_HWM1;
-    f->mac32 = sg_hwm1_frame_mac32(f, k0, k1);
+    uint32_t hdr_meta = (uint32_t)f->opcode | ((uint32_t)f->n3a_trit << 8u) |
+                        ((uint32_t)f->flags << 16u);
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    sg_hwm1_frame_seal_law(&gw, (int64_t)hdr_meta, (int64_t)f->seq_id,
+                           (int64_t)f->payload_len,
+                           (int64_t)(uint32_t)(f->arg0 & 0xFFFFFFFFu),
+                           (int64_t)(uint32_t)(f->arg0 >> 32u),
+                           (int64_t)f->arg1, (int64_t)k0, (int64_t)k1);
+    f->magic = gw.hwm_magic[0];
+    f->mac32 = gw.hwm_mac32[0];
 }
 
-/* Fail-closed INBOUND HWM1 frame verification (prevents AP-8_SELF_VERIFY_ONLY!) */
+/* Fail-closed INBOUND HWM1 frame verification via auto-synthesized `sg_hwm1_frame_seal_law_back`
+ * (ZERO hand-written inverse; prevents AP-8_SELF_VERIFY_ONLY!) */
 SG_HD int sg_hwm1_frame_verify_inbound(const SgHwm1BusFrame32 *f, uint64_t k0, uint64_t k1) {
     if (!f) return 0;
-    if (f->magic != SG_MAGIC_HWM1) return 0;
-    uint32_t expected = sg_hwm1_frame_mac32(f, k0, k1);
-    return (expected == f->mac32) ? 1 : 0;
+    uint32_t hdr_meta = (uint32_t)f->opcode | ((uint32_t)f->n3a_trit << 8u) |
+                        ((uint32_t)f->flags << 16u);
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    gw.hwm_magic[0] = f->magic;
+    gw.hwm_mac32[0] = f->mac32;
+    sg_hwm1_frame_seal_law_back(&gw, (int64_t)hdr_meta, (int64_t)f->seq_id,
+                                (int64_t)f->payload_len,
+                                (int64_t)(uint32_t)(f->arg0 & 0xFFFFFFFFu),
+                                (int64_t)(uint32_t)(f->arg0 >> 32u),
+                                (int64_t)f->arg1, (int64_t)k0, (int64_t)k1);
+    return (gw.hwm_magic[0] == 0u && gw.hwm_mac32[0] == 0u) ? 1 : 0;
 }
 
 /* ============================================================================
@@ -288,14 +303,17 @@ SG_HD SgChunkSig16 sg_build_chunk_sig16(const uint8_t *buf, size_t len,
     return sig;
 }
 
-/* 1-instruction L2 chunk prefilter: returns 1 iff chunk can possibly match pattern (0 FN!) */
+/* 1-instruction L2 chunk prefilter via pure glean `sg_n3a_chunk_filter_law` (0 FN!) */
 SG_HD int sg_chunk_sig16_may_match(const SgChunkSig16 *sig, uint64_t pat_mask64,
                                    uint8_t pat_min, uint8_t pat_max, int skip_binary) {
-    uint8_t trit = (uint8_t)(sig->n3a_and_flags & 0x03u);
-    if (trit == SG_N3A_VACUUM) return 0;
-    if (skip_binary && (sig->n3a_and_flags & 0x04u)) return 0;
-    if (pat_min < sig->byte_min || pat_max > sig->byte_max) return 0;
-    return ((sig->trigram_mask64 & pat_mask64) == pat_mask64) ? 1 : 0;
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    sg_n3a_chunk_filter_law(&gw, (int64_t)sig->n3a_and_flags,
+                            (int64_t)sig->byte_min, (int64_t)sig->byte_max,
+                            (int64_t)sig->trigram_mask64, (int64_t)pat_mask64,
+                            (int64_t)pat_min, (int64_t)pat_max,
+                            (int64_t)(skip_binary ? 1 : 0));
+    return (gw.mask_hits[0] != 0u) ? 1 : 0;
 }
 
 /* Bijective 48-bit 3D Skilling Hilbert Encode (16 bits per axis: file, chunk, band) */

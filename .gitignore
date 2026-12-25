@@ -1,4 +1,5 @@
 bin/
+build/
 results/*.bc
 results/*.s
 *.o

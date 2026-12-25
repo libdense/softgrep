@@ -1207,13 +1207,87 @@ static int sg_run_selftest(void) {
                        nc_vm.fault_code == 3u && nc_vm.cycles_used == SG_RV32_MAX_CYCLES) ? 1 : 0;
     int rv32_all_ok = (rv32_ok && rv32_nc_ill && rv32_nc_oob && rv32_nc_bud) ? 1 : 0;
 
+    /* 6. Pure-glean 0.8.1 closed-world 12-law forward + _back bit-exact round-trip check */
+    int glean_rt_ok = 1;
+    {
+        softgrep_world w0, w;
+        memset(&w0, 0, sizeof(w0));
+        w0.digest_lo[0] = 0x1122334455667788ULL;
+        w0.digest_hi[0] = 0x8877665544332211ULL;
+        w0.meta_word[0] = 0xCAFEBABEDEADBEEFULL;
+        w0.sheaf_sig[0] = 0x0F1E2D3C4B5A6978ULL;
+        w0.slab_w0[0] = 11u; w0.slab_w1[0] = 22u; w0.slab_w2[0] = 33u; w0.slab_w3[0] = 44u;
+        w0.feistel_l[0] = 0x123u; w0.feistel_r[0] = 0x456u;
+        w0.rv_pc[0] = 8u; w0.rv_rd_val[0] = 99u;
+
+        w = w0;
+        sg_imp3_mac32_law(&w, 1, 2, 3, 4, (int64_t)k0, (int64_t)k1);
+        sg_imp3_mac32_law_back(&w, 1, 2, 3, 4, (int64_t)k0, (int64_t)k1);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_hwm1_frame_seal_law(&w, 0x010203, 42, 64, 0x11223344, 0x55667788, 7, (int64_t)k0, (int64_t)k1);
+        sg_hwm1_frame_seal_law_back(&w, 0x010203, 42, 64, 0x11223344, 0x55667788, 7, (int64_t)k0, (int64_t)k1);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_l1_toggle_law(&w, 5, 0xAAAA, 0xBBBB, 0xCCCC, 0xDDDD, (int64_t)k0, (int64_t)k1);
+        sg_l1_toggle_law_back(&w, 5, 0xAAAA, 0xBBBB, 0xCCCC, 0xDDDD, (int64_t)k0, (int64_t)k1);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_meta_delta_splice_law(&w, 0x123456789ABCDEF0LL, 0x55AA55AAULL, 1);
+        sg_meta_delta_splice_law_back(&w, 0x123456789ABCDEF0LL, 0x55AA55AAULL, 1);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_softdeck_feistel_law(&w, (int64_t)k0, (int64_t)k1, 0xFFFF);
+        sg_softdeck_feistel_law_back(&w, (int64_t)k0, (int64_t)k1, 0xFFFF);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_golay24_encode_law(&w, 0x5A5);
+        sg_golay24_encode_law_back(&w, 0x5A5);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_golay24_snap_law(&w, 0x001005, 2);
+        sg_golay24_snap_law_back(&w, 0x001005, 2);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_n3a_chunk_filter_law(&w, SG_N3A_ACTIVE, 32, 122, 0xFFULL, 0x0FULL, 65, 90, 1);
+        sg_n3a_chunk_filter_law_back(&w, SG_N3A_ACTIVE, 32, 122, 0xFFULL, 0x0FULL, 65, 90, 1);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_sheaf_n5_step_law(&w, 0xCAFEBABEULL);
+        sg_sheaf_n5_step_law_back(&w, 0xCAFEBABEULL);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_sheaf_edge_check_law(&w, 0x1111, 0x2222, 0x3333);
+        sg_sheaf_edge_check_law_back(&w, 0x1111, 0x2222, 0x3333);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_rv32_step_law(&w, 0x13, 0, 0, 10, 40, 0, 2, 0);
+        sg_rv32_step_law_back(&w, 0x13, 0, 0, 10, 40, 0, 2, 0);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+
+        w = w0;
+        sg_sshp_probe_law(&w, 3, 7, 0x100, 0x20, 0, 0, 0x55AA, 0);
+        sg_sshp_probe_law_back(&w, 3, 7, 0x100, 0x20, 0, 0, 0x55AA, 0);
+        if (memcmp(&w, &w0, sizeof(w0)) != 0) glean_rt_ok = 0;
+    }
+
     sg_read_proc_mem_and_io(&rss_kb, &swap_kb, &wr1);
     uint64_t hot_disk = (wr1 >= wr0) ? (wr1 - wr0) : 0ULL;
 
     int all_ok = (rank_ok && ef_ok && rib_ok && rib_fn == 0u && jit_match_ok && redos_ok &&
                   fuzzy_ok && golay_ok && l1_equiv && l1_inv && sshp_ok &&
                   sheaf_reject && sheaf_glue && bus_tamper_caught == 256u &&
-                  deck_ok && ckpt_ok && iou_ok && rv32_all_ok) ? 1 : 0;
+                  deck_ok && ckpt_ok && iou_ok && rv32_all_ok && glean_rt_ok) ? 1 : 0;
 
     printf("{\n");
     printf("  \"selftest_pass\": %d,\n", all_ok);

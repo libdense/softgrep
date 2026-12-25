@@ -51,22 +51,26 @@ SG_HD int sg_sheaf_add_edge(SgSheafGraphL1d *g, uint16_t src, uint16_t dst) {
 }
 
 /* Transactional N5 speculative symbol rename on shard `v`: tests H^1 == 0 across all
- * incident edges; if any cocycle fires (H^1 != 0), unwinds via involutory XOR (memcmp == 0)! */
+ * incident edges; if any cocycle fires (H^1 != 0), unwinds via glean auto-synthesized `_back`! */
 SG_HD int sg_sheaf_try_replace_shard(SgSheafGraphL1d *g, uint16_t shard_id, uint64_t delta_sig) {
     if (!g || shard_id >= g->num_shards) return 0;
-    g->node_sig[shard_id] ^= delta_sig; /* Apply N5 speculative XOR */
-    uint32_t broken = 0u;
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    gw.sheaf_sig[0] = g->node_sig[shard_id];
+    sg_sheaf_n5_step_law(&gw, (int64_t)delta_sig);
+    g->node_sig[shard_id] = gw.sheaf_sig[0];
     for (uint16_t i = 0u; i < g->num_edges; ++i) {
         const SgSheafEdge12 *e = &g->edges[i];
         if (e->src == shard_id || e->dst == shard_id) {
-            if ((g->node_sig[e->src] ^ g->node_sig[e->dst]) != e->expected_sig_xor) {
-                broken++;
-            }
+            sg_sheaf_edge_check_law(&gw, (int64_t)g->node_sig[e->src],
+                                    (int64_t)g->node_sig[e->dst],
+                                    (int64_t)e->expected_sig_xor);
         }
     }
-    if (broken > 0u) {
-        g->node_sig[shard_id] ^= delta_sig; /* Exact N5 involutory rollback! */
-        g->cocycle_count += broken;
+    if (gw.sheaf_broken[0] > 0u) {
+        sg_sheaf_n5_step_law_back(&gw, (int64_t)delta_sig); /* Auto-synthesized N5 rollback! */
+        g->node_sig[shard_id] = gw.sheaf_sig[0];
+        g->cocycle_count += gw.sheaf_broken[0];
         return 0; /* Rejected: H^1 != 0 ABI break */
     }
     return 1; /* Glued cleanly: H^1 == 0 */
@@ -79,21 +83,26 @@ SG_HD int sg_sheaf_try_replace_batch(SgSheafGraphL1d *g, const uint16_t *shards,
     for (uint32_t i = 0u; i < count; ++i) {
         if (shards[i] >= g->num_shards) return 0;
     }
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
     for (uint32_t i = 0u; i < count; ++i) {
-        g->node_sig[shards[i]] ^= deltas[i];
+        gw.sheaf_sig[0] = g->node_sig[shards[i]];
+        sg_sheaf_n5_step_law(&gw, (int64_t)deltas[i]);
+        g->node_sig[shards[i]] = gw.sheaf_sig[0];
     }
-    uint32_t broken = 0u;
     for (uint16_t i = 0u; i < g->num_edges; ++i) {
         const SgSheafEdge12 *e = &g->edges[i];
-        if ((g->node_sig[e->src] ^ g->node_sig[e->dst]) != e->expected_sig_xor) {
-            broken++;
-        }
+        sg_sheaf_edge_check_law(&gw, (int64_t)g->node_sig[e->src],
+                                (int64_t)g->node_sig[e->dst],
+                                (int64_t)e->expected_sig_xor);
     }
-    if (broken > 0u) {
+    if (gw.sheaf_broken[0] > 0u) {
         for (uint32_t i = count; i > 0u; --i) {
-            g->node_sig[shards[i - 1u]] ^= deltas[i - 1u]; /* Exact N5 rollback */
+            gw.sheaf_sig[0] = g->node_sig[shards[i - 1u]];
+            sg_sheaf_n5_step_law_back(&gw, (int64_t)deltas[i - 1u]); /* Auto-synthesized N5 rollback */
+            g->node_sig[shards[i - 1u]] = gw.sheaf_sig[0];
         }
-        g->cocycle_count += broken;
+        g->cocycle_count += gw.sheaf_broken[0];
         return 0;
     }
     return 1;
@@ -150,34 +159,28 @@ SG_HD uint32_t sg_feistel_round(uint32_t r, uint32_t round, uint64_t k0, uint64_
 SG_HD uint64_t sg_softdeck_at(const SgSoftdeckShard *sd, uint64_t pos) {
     if (sd->n_items <= 1ULL) return 0ULL;
     uint64_t x = pos;
+    softgrep_world gw;
     for (;;) {
-        uint32_t l = (uint32_t)(x >> sd->half_bits) & sd->half_mask;
-        uint32_t r = (uint32_t)x & sd->half_mask;
-        for (uint32_t rd = 0u; rd < 4u; ++rd) {
-            uint32_t f = sg_feistel_round(r, rd, sd->k0, sd->k1, sd->half_mask);
-            uint32_t nl = r;
-            uint32_t nr = l ^ f;
-            l = nl;
-            r = nr;
-        }
-        x = ((uint64_t)l << sd->half_bits) | (uint64_t)r;
+        memset(&gw, 0, sizeof(gw));
+        gw.feistel_l[0] = (uint32_t)(x >> sd->half_bits) & sd->half_mask;
+        gw.feistel_r[0] = (uint32_t)x & sd->half_mask;
+        sg_softdeck_feistel_law(&gw, (int64_t)sd->k0, (int64_t)sd->k1, (int64_t)sd->half_mask);
+        x = ((uint64_t)gw.feistel_l[0] << sd->half_bits) | (uint64_t)gw.feistel_r[0];
         if (x < sd->n_items) return x;
     }
 }
 
+/* Auto-synthesized O(1) inverse via `sg_softdeck_feistel_law_back` (ZERO hand-written inverse!) */
 SG_HD uint64_t sg_softdeck_index_of(const SgSoftdeckShard *sd, uint64_t item) {
     if (sd->n_items <= 1ULL) return 0ULL;
     uint64_t x = item;
+    softgrep_world gw;
     for (;;) {
-        uint32_t l = (uint32_t)(x >> sd->half_bits) & sd->half_mask;
-        uint32_t r = (uint32_t)x & sd->half_mask;
-        for (int rd = 3; rd >= 0; --rd) {
-            uint32_t nl = r ^ sg_feistel_round(l, (uint32_t)rd, sd->k0, sd->k1, sd->half_mask);
-            uint32_t nr = l;
-            l = nl;
-            r = nr;
-        }
-        x = ((uint64_t)l << sd->half_bits) | (uint64_t)r;
+        memset(&gw, 0, sizeof(gw));
+        gw.feistel_l[0] = (uint32_t)(x >> sd->half_bits) & sd->half_mask;
+        gw.feistel_r[0] = (uint32_t)x & sd->half_mask;
+        sg_softdeck_feistel_law_back(&gw, (int64_t)sd->k0, (int64_t)sd->k1, (int64_t)sd->half_mask);
+        x = ((uint64_t)gw.feistel_l[0] << sd->half_bits) | (uint64_t)gw.feistel_r[0];
         if (x < sd->n_items) return x;
     }
 }

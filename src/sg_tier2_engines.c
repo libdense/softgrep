@@ -83,51 +83,31 @@ int sg_rv32_eval_predicate(SgRv32PredicateVmL1d *vm,
         uint32_t f7   = (insn >> 25u) & 0x7Fu;
         uint32_t next_pc = pc + 4u;
 
-        if (op == 0x73u) {
-            /* ECALL (0x00000073) = clean halt returning a0 (x10) != 0 */
-            return (vm->regs[10] != 0u) ? 1 : 0;
-        } else if (op == 0x13u) {
-            /* OP-IMM: ADDI, SLTI, SLTIU, XORI, ORI, ANDI */
+        if (op == 0x73u || op == 0x13u || op == 0x33u || op == 0x63u) {
             int32_t imm = sg_sext(insn >> 20u, 12u);
-            uint32_t a = vm->regs[rs1];
-            uint32_t res = 0u;
-            if (f3 == 0u) res = a + (uint32_t)imm;
-            else if (f3 == 2u) res = ((int32_t)a < imm) ? 1u : 0u;
-            else if (f3 == 3u) res = (a < (uint32_t)imm) ? 1u : 0u;
-            else if (f3 == 4u) res = a ^ (uint32_t)imm;
-            else if (f3 == 6u) res = a | (uint32_t)imm;
-            else if (f3 == 7u) res = a & (uint32_t)imm;
-            else { vm->fault_code = 1u; return -1; }
-            if (rd != 0u) vm->regs[rd] = res;
-        } else if (op == 0x33u) {
-            /* OP: ADD, SUB, SLT, SLTU, XOR, OR, AND */
-            uint32_t a = vm->regs[rs1], b = vm->regs[rs2], res = 0u;
-            if (f3 == 0u && f7 == 0x00u) res = a + b;
-            else if (f3 == 0u && f7 == 0x20u) res = a - b;
-            else if (f3 == 2u && f7 == 0x00u) res = ((int32_t)a < (int32_t)b) ? 1u : 0u;
-            else if (f3 == 3u && f7 == 0x00u) res = (a < b) ? 1u : 0u;
-            else if (f3 == 4u && f7 == 0x00u) res = a ^ b;
-            else if (f3 == 6u && f7 == 0x00u) res = a | b;
-            else if (f3 == 7u && f7 == 0x00u) res = a & b;
-            else { vm->fault_code = 1u; return -1; }
-            if (rd != 0u) vm->regs[rd] = res;
-        } else if (op == 0x63u) {
-            /* BRANCH: BEQ, BNE, BLT, BGE, BLTU, BGEU */
-            uint32_t imm_u = (((insn >> 31u) & 1u) << 12u) |
-                             (((insn >> 7u) & 1u) << 11u) |
-                             (((insn >> 25u) & 0x3Fu) << 5u) |
-                             (((insn >> 8u) & 0xFu) << 1u);
-            int32_t off = sg_sext(imm_u, 13u);
-            uint32_t a = vm->regs[rs1], b = vm->regs[rs2];
-            int take = 0;
-            if (f3 == 0u) take = (a == b);
-            else if (f3 == 1u) take = (a != b);
-            else if (f3 == 4u) take = ((int32_t)a < (int32_t)b);
-            else if (f3 == 5u) take = ((int32_t)a >= (int32_t)b);
-            else if (f3 == 6u) take = (a < b);
-            else if (f3 == 7u) take = (a >= b);
-            else { vm->fault_code = 1u; return -1; }
-            if (take) next_pc = (uint32_t)((int32_t)pc + off);
+            uint32_t br_u = (((insn >> 31u) & 1u) << 12u) |
+                            (((insn >> 7u) & 1u) << 11u) |
+                            (((insn >> 25u) & 0x3Fu) << 5u) |
+                            (((insn >> 8u) & 0xFu) << 1u);
+            int32_t br_off = sg_sext(br_u, 13u);
+            softgrep_world gw;
+            memset(&gw, 0, sizeof(gw));
+            gw.rv_pc[0] = pc;
+            gw.rv_rd_val[0] = vm->regs[rd];
+            sg_rv32_step_law(&gw, (int64_t)op, (int64_t)f3, (int64_t)f7, (int64_t)rd,
+                             (int64_t)vm->regs[rs1], (int64_t)vm->regs[rs2],
+                             (int64_t)imm, (int64_t)br_off);
+            if (gw.rv_fault[0] != 0u) {
+                vm->fault_code = gw.rv_fault[0];
+                return -1;
+            }
+            if (gw.rv_halted[0] != 0u) {
+                return (vm->regs[10] != 0u) ? 1 : 0;
+            }
+            if (rd != 0u && (op == 0x13u || op == 0x33u)) {
+                vm->regs[rd] = gw.rv_rd_val[0];
+            }
+            next_pc = gw.rv_pc[0];
         } else if (op == 0x03u && f3 == 2u) {
             /* LW rd, imm(rs1) with strict 4 KiB sandbox bounds check (NC-RV32-OOB!) */
             int32_t imm = sg_sext(insn >> 20u, 12u);

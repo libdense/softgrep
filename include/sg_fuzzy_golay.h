@@ -20,71 +20,72 @@
  * Non-residues + 0 mod 11: {0, 2, 6, 7, 8, 10} = 0x5C5; Hankel shift (r + c) % 11 makes
  * B strictly symmetric (B == B^T, B^2 == I mod 2) with exact minimum distance d_min = 8! */
 SG_HD uint32_t sg_golay24_b_row(uint32_t r) {
-    if (r == 11u) return 0x7FFu; /* Border row [1..1, 0] */
-    const uint32_t nqr11 = 0x5C5u; /* {0, 2, 6, 7, 8, 10} */
-    uint32_t row = (1u << 11u);    /* Border column bit 11 */
-    for (uint32_t c = 0u; c < 11u; ++c) {
-        uint32_t idx = (r + c) % 11u;
-        if ((nqr11 >> idx) & 1u) row |= (1u << c);
-    }
-    return row;
+    return (uint32_t)sgw_golay_b_row((int64_t)r);
 }
 
-/* Encode 12-bit message m into 24-bit Golay [24,12,8] codeword (upper 12b = m, lower 12b = parity) */
+/* Encode 12-bit message m into 24-bit Golay [24,12,8] codeword via pure glean law */
 SG_HD uint32_t sg_golay24_encode(uint32_t m12) {
-    uint32_t parity = 0u;
-    uint32_t m = m12 & 0xFFFu;
-    for (uint32_t r = 0u; r < 12u; ++r) {
-        if ((m >> r) & 1u) parity ^= sg_golay24_b_row(r);
-    }
-    return (m << 12u) | (parity & 0xFFFu);
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    sg_golay24_encode_law(&gw, (int64_t)(m12 & 0xFFFu));
+    return gw.golay_cw[0];
 }
 
 /* Compute 12-bit syndrome of any 24-bit word (0 iff exact Golay codeword) */
 SG_HD uint32_t sg_golay24_syndrome(uint32_t w24) {
-    uint32_t m = (w24 >> 12u) & 0xFFFu;
-    uint32_t p = w24 & 0xFFFu;
-    return (sg_golay24_encode(m) & 0xFFFu) ^ p;
+    return (uint32_t)sgw_golay_syndrome12((int64_t)w24);
 }
 
-/* Zero-LUT Canonical Golay [24,12,8] Decoder: snaps any 24-bit token sketch within
- * Hamming distance <= 3 to its UNIQUE nearest Golay codeword in O(1) registers! */
+/* Zero-LUT Canonical Golay [24,12,8] Decoder via pure glean `sg_golay24_snap_law`:
+ * snaps any 24-bit token sketch within Hamming distance <= 3 to its UNIQUE nearest Golay codeword! */
 SG_HD uint32_t sg_golay24_canonical_snap(uint32_t w24, uint32_t *out_err_weight) {
     uint32_t s = sg_golay24_syndrome(w24);
     uint32_t ws = sg_popcount64((uint64_t)s);
+    uint32_t err_mask = 0u;
+    uint32_t err_wt = 4u;
     if (ws <= 3u) {
-        if (out_err_weight) *out_err_weight = ws;
-        return w24 ^ s; /* Error purely in parity half */
-    }
-    /* Case 2: 1 error in info half + <= 2 in parity half */
-    for (uint32_t i = 0u; i < 12u; ++i) {
-        uint32_t s1 = s ^ sg_golay24_b_row(i);
-        uint32_t w1 = sg_popcount64((uint64_t)s1);
-        if (w1 <= 2u) {
-            if (out_err_weight) *out_err_weight = 1u + w1;
-            return w24 ^ (1u << (12u + i)) ^ s1;
+        err_mask = s;
+        err_wt = ws;
+    } else {
+        int found = 0;
+        for (uint32_t i = 0u; i < 12u; ++i) {
+            uint32_t s1 = s ^ sg_golay24_b_row(i);
+            uint32_t w1 = sg_popcount64((uint64_t)s1);
+            if (w1 <= 2u) {
+                err_mask = (1u << (12u + i)) ^ s1;
+                err_wt = 1u + w1;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            uint32_t sb = 0u;
+            for (uint32_t r = 0u; r < 12u; ++r) {
+                if ((s >> r) & 1u) sb ^= sg_golay24_b_row(r);
+            }
+            uint32_t wsb = sg_popcount64((uint64_t)sb);
+            if (wsb <= 3u) {
+                err_mask = (sb << 12u);
+                err_wt = wsb;
+            } else {
+                for (uint32_t i = 0u; i < 12u; ++i) {
+                    uint32_t sb1 = sb ^ sg_golay24_b_row(i);
+                    uint32_t w1 = sg_popcount64((uint64_t)sb1);
+                    if (w1 <= 2u) {
+                        err_mask = (sb1 << 12u) ^ (1u << i);
+                        err_wt = 1u + w1;
+                        break;
+                    }
+                }
+            }
         }
     }
-    /* Case 3: Dual syndrome sB = s * B^T (since B is symmetric in extended Golay!) */
-    uint32_t sb = 0u;
-    for (uint32_t r = 0u; r < 12u; ++r) {
-        if ((s >> r) & 1u) sb ^= sg_golay24_b_row(r);
-    }
-    uint32_t wsb = sg_popcount64((uint64_t)sb);
-    if (wsb <= 3u) {
-        if (out_err_weight) *out_err_weight = wsb;
-        return w24 ^ (sb << 12u); /* Error purely in info half */
-    }
-    for (uint32_t i = 0u; i < 12u; ++i) {
-        uint32_t sb1 = sb ^ sg_golay24_b_row(i);
-        uint32_t w1 = sg_popcount64((uint64_t)sb1);
-        if (w1 <= 2u) {
-            if (out_err_weight) *out_err_weight = 1u + w1;
-            return w24 ^ (sb1 << 12u) ^ (1u << i);
-        }
-    }
-    if (out_err_weight) *out_err_weight = 4u;
-    return w24; /* Weight-4 deep hole (outside radius 3) */
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    gw.golay_cw[0] = w24 & 0xFFFFFFu;
+    sg_golay24_snap_law(&gw, (int64_t)err_mask, (int64_t)err_wt);
+    if (out_err_weight) *out_err_weight = gw.golay_wt[0];
+    return gw.golay_cw[0];
 }
 
 /* Fold a 24-bit feature sketch of a text window for Golay fuzzy near-duplicate bucketing */

@@ -40,24 +40,24 @@ typedef struct {
 SG_HD uint64_t sg_softshape_probe_word(const SgSoftshapeTileHdr *t,
                                        const uint64_t *direct_words,
                                        uint32_t word_idx) {
-    uint64_t w = 0ULL;
-    if (t->law == SG_SSHP_LAW_VACUUM) {
-        w = 0ULL;
-    } else if (t->law == SG_SSHP_LAW_CONST64) {
-        w = t->param0;
-    } else if (t->law == SG_SSHP_LAW_PERIODIC) {
+    uint64_t period_w = 0ULL;
+    if (t->law == SG_SSHP_LAW_PERIODIC) {
         uint32_t p = (t->period_words == 0u) ? 1u : t->period_words;
         if (p > 4u) p = 4u;
-        w = t->period_buf[word_idx % p];
-    } else if (t->law == SG_SSHP_LAW_AFFINE64) {
-        w = t->param0 + (uint64_t)word_idx * t->param1;
-    } else if (direct_words) {
-        w = direct_words[word_idx];
+        period_w = t->period_buf[word_idx % p];
     }
+    uint64_t direct_w = (t->law == SG_SSHP_LAW_DIRECT && direct_words) ? direct_words[word_idx] : 0ULL;
+    uint64_t delta_xor = 0ULL;
     for (uint32_t d = 0u; d < t->n_deltas && d < SG_SSHP_MAX_DELTAS; ++d) {
-        if (t->delta_idx[d] == (uint8_t)word_idx) w ^= t->delta_xor[d];
+        if (t->delta_idx[d] == (uint8_t)word_idx) delta_xor ^= t->delta_xor[d];
     }
-    return w;
+    softgrep_world gw;
+    memset(&gw, 0, sizeof(gw));
+    sg_sshp_probe_law(&gw, (int64_t)t->law, (int64_t)word_idx,
+                      (int64_t)t->param0, (int64_t)t->param1,
+                      (int64_t)period_w, (int64_t)direct_w,
+                      (int64_t)delta_xor, 0);
+    return gw.sshp_word[0];
 }
 
 /* Search a compressed 512 B softshape tile for a literal needle WITHOUT decompressing
