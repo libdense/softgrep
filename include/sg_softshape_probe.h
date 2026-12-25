@@ -46,7 +46,8 @@ SG_HD uint64_t sg_softshape_probe_word(const SgSoftshapeTileHdr *t,
         if (p > 4u) p = 4u;
         period_w = t->period_buf[word_idx % p];
     }
-    uint64_t direct_w = (t->law == SG_SSHP_LAW_DIRECT && direct_words) ? direct_words[word_idx] : 0ULL;
+    uint64_t direct_w = (t->law == SG_SSHP_LAW_DIRECT && direct_words && word_idx < SG_SSHP_WORDS_PER_TILE)
+                        ? direct_words[word_idx] : 0ULL;
     uint64_t delta_xor = 0ULL;
     for (uint32_t d = 0u; d < t->n_deltas && d < SG_SSHP_MAX_DELTAS; ++d) {
         if (t->delta_idx[d] == (uint8_t)word_idx) delta_xor ^= t->delta_xor[d];
@@ -236,8 +237,7 @@ SG_HD uint64_t sg_softshape_search_run64(const SgSshpRun64 *r,
             if (idx < 64u) words[idx] ^= deltas[r->delta_off + d].xor_val;
         }
     }
-    uint8_t tile_buf[512];
-    memcpy(tile_buf, words, 512u);
+    const uint8_t *tile_buf = (const uint8_t *)words;
     uint64_t hits = 0ULL;
     for (uint32_t pos = 0u; pos + nlen <= 512u; ++pos) {
         if (memcmp(tile_buf + pos, needle, nlen) == 0) hits++;

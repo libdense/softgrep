@@ -198,7 +198,7 @@ static void sg_walk_path(SgFileList *fl, const char *path, SgConfig *cfg) {
     DIR *dir = opendir(path);
     if (!dir) { cfg->gitignore.count = saved_gi; return; }
     struct dirent *de;
-    char child[4096];
+    char child[1024];
     size_t plen = strlen(path);
     int has_slash = (plen > 0u && path[plen - 1u] == '/');
     while ((de = readdir(dir)) != NULL) {
@@ -365,8 +365,14 @@ static uint64_t sg_search_buffer(const SgConfig *cfg,
     if (!cfg->fuzzy_active && !cfg->invert_match && tier0->len > 0u &&
         cfg->ctx_before == 0u && cfg->ctx_after == 0u &&
         (cfg->fixed_strings || sg_is_pure_literal(cfg->pattern))) {
-        SgRv32PredicateVmL1d local_vm;
-        if (cfg->rv32_active) local_vm = cfg->rv32_vm;
+        SgRv32PredicateVmL1d *local_vm = NULL;
+        if (cfg->rv32_active) {
+            local_vm = (SgRv32PredicateVmL1d *)mmap(NULL, sizeof(SgRv32PredicateVmL1d),
+                                                    PROT_READ | PROT_WRITE,
+                                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (local_vm == MAP_FAILED) return 0ULL;
+            *local_vm = cfg->rv32_vm;
+        }
         while (pos < len) {
             size_t m = sg_tier0_find_next(tier0, buf, len, pos);
             if (m >= len) break;
@@ -379,7 +385,7 @@ static uint64_t sg_search_buffer(const SgConfig *cfg,
             le = nl ? (size_t)((const uint8_t *)nl - buf) : len;
             int keep = 1;
             if (cfg->rv32_active) {
-                keep = (sg_rv32_eval_predicate(&local_vm, line_no, (uint32_t)(le - ls),
+                keep = (sg_rv32_eval_predicate(local_vm, line_no, (uint32_t)(le - ls),
                                                (uint32_t)(m - ls), 0u) == 1) ? 1 : 0;
             }
             if (keep) {
@@ -391,6 +397,7 @@ static uint64_t sg_search_buffer(const SgConfig *cfg,
             pos = (le < len) ? (le + 1u) : len;
             line_no++;
         }
+        if (local_vm) munmap(local_vm, sizeof(SgRv32PredicateVmL1d));
         return hits;
     }
 
@@ -632,13 +639,17 @@ static int sg_build_rib_vault_data(const uint8_t *pbuf, size_t psz,
             }
             if (!dup) sk[ucnt++] = sk[i];
         }
-        SgRibbon16Scratch scratch;
-        if (sg_ribbon16_build(&rib->stripes[st], &scratch, sk, ucnt,
+        SgRibbon16Scratch *scratch = (SgRibbon16Scratch *)mmap(
+            NULL, sizeof(SgRibbon16Scratch), PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (scratch != MAP_FAILED &&
+            sg_ribbon16_build(&rib->stripes[st], scratch, sk, ucnt,
                               0x534752494200ULL + st, 32u)) {
             stripe_cnt[st] = ucnt;
         } else {
             stripe_cnt[st] = 0u;
         }
+        if (scratch != MAP_FAILED) munmap(scratch, sizeof(SgRibbon16Scratch));
     }
 
     uint32_t built_keys = 0u;
@@ -834,13 +845,18 @@ static int sg_run_multipattern_ribbon(const SgConfig *cfg, const SgFileList *fl)
         pat_ptr = raw_buf;
     }
 
-    uint64_t inline_hits[SG_INLINE_PATH_CAP];
-    int hits_mmapped = (fl->count > SG_INLINE_PATH_CAP) ? 1 : 0;
-    uint64_t *file_hits = hits_mmapped
-        ? (uint64_t *)mmap(NULL, (size_t)fl->count * sizeof(uint64_t),
-                           PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
-        : inline_hits;
-    memset(file_hits, 0, (size_t)fl->count * sizeof(uint64_t));
+    size_t hits_bytes = ((fl->count > 0u) ? (size_t)fl->count : 1u) * sizeof(uint64_t);
+    uint64_t *file_hits = (uint64_t *)mmap(NULL, hits_bytes,
+                                           PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (file_hits == MAP_FAILED) {
+        if (!presealed) {
+            munmap(dyn_entries, dyn_entries_bytes);
+            munmap(dyn_rib, sizeof(SgRibbon16_100K));
+        }
+        munmap((void *)raw_buf, psz);
+        return 2;
+    }
+    memset(file_hits, 0, hits_bytes);
 
     SgRibScanCtx sctx;
     sctx.fl = fl;
@@ -884,7 +900,7 @@ static int sg_run_multipattern_ribbon(const SgConfig *cfg, const SgFileList *fl)
         }
     }
 
-    if (hits_mmapped) munmap(file_hits, (size_t)fl->count * sizeof(uint64_t));
+    munmap(file_hits, hits_bytes);
     if (!presealed) {
         munmap(dyn_entries, dyn_entries_bytes);
         munmap(dyn_rib, sizeof(SgRibbon16_100K));
@@ -897,6 +913,12 @@ static int sg_run_multipattern_ribbon(const SgConfig *cfg, const SgFileList *fl)
  * Outermost-Edge Multi-World Benchmark (`--bench-outermost N`)
  * ============================================================================ */
 
+typedef struct {
+    SgCavityTree16K l1;
+    uint64_t base_words[8192];
+    uint64_t mut_words[8192];
+} SgBenchOutermostWs;
+
 static int sg_run_bench_outermost(uint32_t n_worlds) {
     if (n_worlds < 64u) n_worlds = 64u;
     if (n_worlds > 262144u) n_worlds = 262144u;
@@ -904,17 +926,22 @@ static int sg_run_bench_outermost(uint32_t n_worlds) {
     SgMetaCavityBank2M *bank = (SgMetaCavityBank2M *)mmap(
         NULL, sizeof(SgMetaCavityBank2M), PROT_READ | PROT_WRITE,
         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    SgCavityTree16K l1;
+    SgBenchOutermostWs *bws = (SgBenchOutermostWs *)mmap(
+        NULL, sizeof(SgBenchOutermostWs), PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (bank == MAP_FAILED || bws == MAP_FAILED) {
+        if (bank != MAP_FAILED) munmap(bank, sizeof(SgMetaCavityBank2M));
+        if (bws != MAP_FAILED) munmap(bws, sizeof(SgBenchOutermostWs));
+        return 1;
+    }
     SgMetaTowerStats st;
     uint64_t k0 = SG_DAEMON_KEY0, k1 = SG_DAEMON_KEY1;
-    sg_meta_tower_init(bank, &l1, &st, k0, k1);
+    sg_meta_tower_init(bank, &bws->l1, &st, k0, k1);
 
     /* Create shared N4 base corpus slab (64 KiB = 8,192 64-bit words) */
-    uint64_t base_words[8192];
-    uint64_t mut_words[8192];
     for (uint32_t i = 0u; i < 8192u; ++i) {
-        base_words[i] = sg_splitmix64((uint64_t)i ^ 0x53474E34ULL);
-        mut_words[i] = base_words[i];
+        bws->base_words[i] = sg_splitmix64((uint64_t)i ^ 0x53474E34ULL);
+        bws->mut_words[i] = bws->base_words[i];
     }
 
     uint64_t wr0 = 0ULL, wr1 = 0ULL;
@@ -927,29 +954,31 @@ static int sg_run_bench_outermost(uint32_t n_worlds) {
     for (uint32_t r = 1u; r <= l2_target; ++r) {
         uint32_t limb = (r * 37u) & 8191u;
         uint64_t xmask = sg_splitmix64(r ^ 0xA5A5ULL) | 1ULL;
-        (void)sg_meta_fork_l2_root(bank, &st, 0u, r, (r * 61u) % SG_META_REGIMES,
+        uint32_t r61 = r * 61u;
+        uint32_t regime = r61 - (r61 / SG_META_REGIMES) * SG_META_REGIMES;
+        (void)sg_meta_fork_l2_root(bank, &st, 0u, r, regime,
                                    limb, xmask, 1024ULL, 128ULL);
     }
     for (uint32_t n = 1u; n < 256u; ++n) {
         uint32_t limb = (n * 53u) & 8191u;
         uint64_t xmask = sg_splitmix64(n ^ 0x5A5AULL) | 1ULL;
-        (void)sg_meta_fork_l1_node(&l1, &st, 0u, 1u, n, limb, xmask);
+        (void)sg_meta_fork_l1_node(&bws->l1, &st, 0u, 1u, n, limb, xmask);
     }
 
     /* Probe virtual words across n_worlds zero-copy worlds via 2-level Bloom */
     uint64_t acc = 0ULL;
     for (uint32_t w = 0u; w < n_worlds; ++w) {
-        uint32_t rid = 1u + (w % l2_target);
-        uint32_t nid = 1u + (w % 255u);
+        uint32_t rid = 1u + (w - (w / l2_target) * l2_target);
+        uint32_t nid = 1u + (w - (w / 255u) * 255u);
         uint32_t probe_limb = (w * 131u) & 8191u;
-        acc ^= sg_meta_read_word_2lvl(bank, &l1, &st, rid, nid, probe_limb, base_words[probe_limb]);
+        acc ^= sg_meta_read_word_2lvl(bank, &bws->l1, &st, rid, nid, probe_limb, bws->base_words[probe_limb]);
     }
 
     /* Verify exact 2-level N5 XOR apply + unwind == 0 drift (memcmp == 0) */
-    sg_meta_apply_or_unwind_world(bank, &l1, 1u, 1u, mut_words, 8192u);
-    int diff_after_apply = (memcmp(mut_words, base_words, sizeof(base_words)) != 0) ? 1 : 0;
-    sg_meta_apply_or_unwind_world(bank, &l1, 1u, 1u, mut_words, 8192u);
-    int exact_unwind = (memcmp(mut_words, base_words, sizeof(base_words)) == 0) ? 1 : 0;
+    sg_meta_apply_or_unwind_world(bank, &bws->l1, 1u, 1u, bws->mut_words, 8192u);
+    int diff_after_apply = (memcmp(bws->mut_words, bws->base_words, sizeof(bws->base_words)) != 0) ? 1 : 0;
+    sg_meta_apply_or_unwind_world(bank, &bws->l1, 1u, 1u, bws->mut_words, 8192u);
+    int exact_unwind = (memcmp(bws->mut_words, bws->base_words, sizeof(bws->base_words)) == 0) ? 1 : 0;
 
     /* Negative control: 64/64 Hutter 2x MDL dummy bloat rejections */
     uint32_t dummy_rejected = 0u;
@@ -992,6 +1021,7 @@ static int sg_run_bench_outermost(uint32_t n_worlds) {
     printf("  \"hot_disk_write_bytes_delta\": %llu\n", (unsigned long long)((wr1 >= wr0) ? (wr1 - wr0) : 0ULL));
     printf("}\n");
 
+    munmap(bws, sizeof(SgBenchOutermostWs));
     munmap(bank, sizeof(SgMetaCavityBank2M));
     return (diff_after_apply && exact_unwind && dummy_rejected == 64u && root_tamper_caught == 128u) ? 0 : 1;
 }
@@ -1000,88 +1030,105 @@ static int sg_run_bench_outermost(uint32_t n_worlds) {
  * Comprehensive Gate-1 Built-In Self-Test (`--selftest`) Covering SG1–SG5 + NCs
  * ============================================================================ */
 
+typedef struct {
+    uint8_t              sample[4096];
+    SgChunkLineIndexL1d  lidx;
+    uint32_t             ef_in[128];
+    SgEliasFano4K        ef;
+    uint64_t             rkeys[800];
+    SgRibbon104Block     rblk;
+    SgRibbon104Scratch   rsc;
+    SgSwarNfa            jit_fb;
+    SgSwarNfa            nfa;
+    uint8_t              redos[4097];
+    SgFuzzyPlan2K        fp;
+    SgSheafGraphL1d      sheaf;
+    SgSheafGraphL1d      pair_g;
+    SgRv32PredicateVmL1d rvm;
+    SgRv32PredicateVmL1d nc_vm;
+} SgSelftestWs;
+
 static int sg_run_selftest(void) {
+    SgSelftestWs *sw = (SgSelftestWs *)mmap(NULL, sizeof(SgSelftestWs),
+                                            PROT_READ | PROT_WRITE,
+                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (sw == MAP_FAILED) return 1;
+
     uint64_t wr0 = 0ULL, wr1 = 0ULL, rss_kb = 0ULL, swap_kb = 0ULL;
     sg_read_proc_mem_and_io(&rss_kb, &swap_kb, &wr0);
     uint64_t k0 = SG_DAEMON_KEY0, k1 = SG_DAEMON_KEY1;
 
     /* 1. SG1: AG06/U55 rank64/select64 O(1) line numbers + U41 BMI2 Elias-Fano */
-    uint8_t sample[4096];
     for (uint32_t i = 0u; i < 4096u; ++i) {
-        sample[i] = ((i % 37u) == 36u) ? (uint8_t)'\n' : (uint8_t)('a' + (i % 26u));
+        uint32_t m37 = i - (i / 37u) * 37u;
+        uint32_t m26 = i - (i / 26u) * 26u;
+        sw->sample[i] = (m37 == 36u) ? (uint8_t)'\n' : (uint8_t)('a' + m26);
     }
-    SgChunkLineIndexL1d lidx;
-    sg_chunk_line_index_build(&lidx, sample, 4096u, 1u, k0, k1);
+    sg_chunk_line_index_build(&sw->lidx, sw->sample, 4096u, 1u, k0, k1);
     int rank_ok = 1;
     uint32_t expected_line = 1u;
     for (uint32_t i = 0u; i < 4096u; ++i) {
-        if (sg_chunk_line_of_offset(&lidx, i) != expected_line) { rank_ok = 0; break; }
-        if (sample[i] == (uint8_t)'\n') expected_line++;
+        if (sg_chunk_line_of_offset(&sw->lidx, i) != expected_line) { rank_ok = 0; break; }
+        if (sw->sample[i] == (uint8_t)'\n') expected_line++;
     }
-    uint32_t ef_in[128];
-    for (uint32_t i = 0u; i < 128u; ++i) ef_in[i] = i * 19u + (i % 5u);
-    SgEliasFano4K ef;
-    int ef_ok = sg_ef_encode(&ef, ef_in, 128u, k0, k1);
+    for (uint32_t i = 0u; i < 128u; ++i) sw->ef_in[i] = i * 19u + (i - (i / 5u) * 5u);
+    int ef_ok = sg_ef_encode(&sw->ef, sw->ef_in, 128u, k0, k1);
     for (uint32_t i = 0u; i < 128u && ef_ok; ++i) {
-        if (sg_ef_access(&ef, i) != ef_in[i]) ef_ok = 0;
+        if (sg_ef_access(&sw->ef, i) != sw->ef_in[i]) ef_ok = 0;
     }
 
     /* 2. SG2: U58 1.04x Banded Ribbon (800 keys, 0 FN) + C5 T4 W^X JIT + ReDoS NFA + Fuzzy + Golay */
-    uint64_t rkeys[800];
-    for (uint32_t i = 0u; i < 800u; ++i) rkeys[i] = sg_splitmix64(0x1000ULL + i);
-    SgRibbon104Block rblk;
-    SgRibbon104Scratch rsc;
-    int rib_ok = sg_ribbon104_build(&rblk, &rsc, rkeys, 800u, 0x7777ULL, 32u);
+    for (uint32_t i = 0u; i < 800u; ++i) sw->rkeys[i] = sg_splitmix64(0x1000ULL + i);
+    int rib_ok = sg_ribbon104_build(&sw->rblk, &sw->rsc, sw->rkeys, 800u, 0x7777ULL, 32u);
     uint32_t rib_fn = 0u;
     for (uint32_t i = 0u; i < 800u && rib_ok; ++i) {
-        if (!sg_ribbon104_query(&rblk, rkeys[i])) rib_fn++;
+        if (!sg_ribbon104_query(&sw->rblk, sw->rkeys[i])) rib_fn++;
     }
 
     /* C5 T4 W^X Micro-JIT timing & exactness (cleanly falls back to SWAR NFA on aarch64) */
     double jt0 = sg_clock_ms();
     SgT4RegexJit jit;
-    SgSwarNfa jit_fb;
-    (void)sg_swar_nfa_compile(&jit_fb, "hwm[0-9].ok", 0u);
+    (void)sg_swar_nfa_compile(&sw->jit_fb, "hwm[0-9].ok", 0u);
     int jit_ok = sg_t4_jit_compile(&jit, "hwm[0-9].ok", 0u);
     double jit_us = (sg_clock_ms() - jt0) * 1000.0;
     const uint8_t s_yes[] = "prefix_hwm1_ok_suffix";
     const uint8_t s_no[]  = "prefix_hwmZ_ok_suffix";
 #if defined(__x86_64__) && defined(__linux__)
-    int jit_match_ok = (jit_ok && sg_t4_match_line(&jit, &jit_fb, s_yes, sizeof(s_yes) - 1u) == 1 &&
-                        sg_t4_match_line(&jit, &jit_fb, s_no, sizeof(s_no) - 1u) == 0) ? 1 : 0;
+    int jit_match_ok = (jit_ok && sg_t4_match_line(&jit, &sw->jit_fb, s_yes, sizeof(s_yes) - 1u) == 1 &&
+                        sg_t4_match_line(&jit, &sw->jit_fb, s_no, sizeof(s_no) - 1u) == 0) ? 1 : 0;
 #else
     (void)jit_ok;
-    int jit_match_ok = (sg_t4_match_line(&jit, &jit_fb, s_yes, sizeof(s_yes) - 1u) == 1 &&
-                        sg_t4_match_line(&jit, &jit_fb, s_no, sizeof(s_no) - 1u) == 0) ? 1 : 0;
+    int jit_match_ok = (sg_t4_match_line(&jit, &sw->jit_fb, s_yes, sizeof(s_yes) - 1u) == 1 &&
+                        sg_t4_match_line(&jit, &sw->jit_fb, s_no, sizeof(s_no) - 1u) == 0) ? 1 : 0;
 #endif
     sg_t4_jit_destroy(&jit);
 
     /* NC-REDOS: `(a+)+$` on 4,096 'a' + '!' must run strictly linear in < 1 ms */
-    SgSwarNfa nfa;
-    int nfa_ok = sg_swar_nfa_compile(&nfa, "(a+)+$", 0u);
-    uint8_t redos[4097];
-    memset(redos, 'a', 4096u);
-    redos[4096] = '!';
+    int nfa_ok = sg_swar_nfa_compile(&sw->nfa, "(a+)+$", 0u);
+    memset(sw->redos, 'a', 4096u);
+    sw->redos[4096] = '!';
     uint64_t redos_steps = 0ULL;
     double rt0 = sg_clock_ms();
-    int redos_match = sg_swar_nfa_match_line(&nfa, redos, 4097u, &redos_steps);
+    int redos_match = sg_swar_nfa_match_line(&sw->nfa, sw->redos, 4097u, &redos_steps);
     double redos_us = (sg_clock_ms() - rt0) * 1000.0;
     int redos_ok = (nfa_ok && redos_match == 0 && redos_steps == 4097ULL && redos_us < 5000.0) ? 1 : 0;
 
     /* Fuzzy k = 2 (0 FN) + Golay [24,12,8] 3-bit error snap */
-    SgFuzzyPlan2K fp;
-    sg_fuzzy_plan_init(&fp, (const uint8_t *)"softspace_oracle", 16u, 2u, 0u);
+    sg_fuzzy_plan_init(&sw->fp, (const uint8_t *)"softspace_oracle", 16u, 2u, 0u);
     const uint8_t f_typo[] = "call softspase_oracl() now"; /* 1 sub + 1 del = dist 2 */
     const uint8_t f_far[]  = "unrelated_function_name()";
     uint32_t fdist = 99u;
-    int fuzzy_ok = (sg_fuzzy_match_line(&fp, f_typo, sizeof(f_typo) - 1u, &fdist, NULL) == 1 &&
+    int fuzzy_ok = (sg_fuzzy_match_line(&sw->fp, f_typo, sizeof(f_typo) - 1u, &fdist, NULL) == 1 &&
                     fdist == 2u &&
-                    sg_fuzzy_match_line(&fp, f_far, sizeof(f_far) - 1u, NULL, NULL) == 0) ? 1 : 0;
+                    sg_fuzzy_match_line(&sw->fp, f_far, sizeof(f_far) - 1u, NULL, NULL) == 0) ? 1 : 0;
 
     int golay_ok = 1;
     for (uint32_t m = 0u; m < 128u; ++m) {
         uint32_t cw = sg_golay24_encode(m * 31u);
-        uint32_t noisy = cw ^ (1u << (m % 24u)) ^ (1u << ((m + 5u) % 24u)) ^ (1u << ((m + 13u) % 24u));
+        uint32_t b0 = m - (m / 24u) * 24u;
+        uint32_t b1 = (m + 5u) - ((m + 5u) / 24u) * 24u;
+        uint32_t b2 = (m + 13u) - ((m + 13u) / 24u) * 24u;
+        uint32_t noisy = cw ^ (1u << b0) ^ (1u << b1) ^ (1u << b2);
         uint32_t ew = 0u;
         if (sg_golay24_canonical_snap(noisy, &ew) != cw || ew != 3u) { golay_ok = 0; break; }
     }
@@ -1127,22 +1174,20 @@ static int sg_run_selftest(void) {
     int sshp_ok = (vac_hits == 0u && sshp_skipped == 1u && per_hits == 64u) ? 1 : 0;
 
     /* 4. SG4/SG5: Sheaf-IPR H^1 == 0 + libsoftdeck sharding + 256/256 HWM1 bus tamper catch */
-    SgSheafGraphL1d sheaf;
-    sg_sheaf_init(&sheaf, 64u);
-    for (uint16_t i = 0u; i < 64u; ++i) sheaf.node_sig[i] = sg_splitmix64(0x9000ULL + i);
-    for (uint16_t i = 0u; i + 1u < 64u; ++i) sg_sheaf_add_edge(&sheaf, i, (uint16_t)(i + 1u));
+    sg_sheaf_init(&sw->sheaf, 64u);
+    for (uint16_t i = 0u; i < 64u; ++i) sw->sheaf.node_sig[i] = sg_splitmix64(0x9000ULL + i);
+    for (uint16_t i = 0u; i + 1u < 64u; ++i) sg_sheaf_add_edge(&sw->sheaf, i, (uint16_t)(i + 1u));
     /* Single-shard incompatible rename MUST be rejected & rolled back (H^1 != 0) */
-    uint64_t orig_sig = sheaf.node_sig[10];
-    int sheaf_reject = (sg_sheaf_try_replace_shard(&sheaf, 10u, 0xCAFEULL) == 0 &&
-                        sheaf.node_sig[10] == orig_sig) ? 1 : 0;
+    uint64_t orig_sig = sw->sheaf.node_sig[10];
+    int sheaf_reject = (sg_sheaf_try_replace_shard(&sw->sheaf, 10u, 0xCAFEULL) == 0 &&
+                        sw->sheaf.node_sig[10] == orig_sig) ? 1 : 0;
     /* Synchronized rename across all connected shards in a 2-node component glues (H^1 == 0) */
-    SgSheafGraphL1d pair_g;
-    sg_sheaf_init(&pair_g, 2u);
-    pair_g.node_sig[0] = 0x1111ULL; pair_g.node_sig[1] = 0x2222ULL;
-    sg_sheaf_add_edge(&pair_g, 0u, 1u);
+    sg_sheaf_init(&sw->pair_g, 2u);
+    sw->pair_g.node_sig[0] = 0x1111ULL; sw->pair_g.node_sig[1] = 0x2222ULL;
+    sg_sheaf_add_edge(&sw->pair_g, 0u, 1u);
     uint16_t sh_ids[2] = { 0u, 1u };
     uint64_t sh_del[2] = { 0xABCDULL, 0xABCDULL };
-    int sheaf_glue = sg_sheaf_try_replace_batch(&pair_g, sh_ids, sh_del, 2u);
+    int sheaf_glue = sg_sheaf_try_replace_batch(&sw->pair_g, sh_ids, sh_del, 2u);
 
     /* 256/256 1-bit tamper catch on 32 B HWM1 bus frame */
     SgHwm1BusFrame32 frame;
@@ -1182,29 +1227,27 @@ static int sg_run_selftest(void) {
     sg_iou_destroy(&iou);
 
     /* 5. Win #8a: Freestanding <= 7,320 B L1d RV32I Predicate VM + 3 Negative Controls! */
-    SgRv32PredicateVmL1d rvm;
-    int rv32_ok = sg_rv32_compile_filter_expr(&rvm, "line>=10");
+    int rv32_ok = sg_rv32_compile_filter_expr(&sw->rvm, "line>=10");
     if (rv32_ok) {
-        if (sg_rv32_eval_predicate(&rvm, 10u, 20u, 0u, 0u) != 1) rv32_ok = 0;
-        if (sg_rv32_eval_predicate(&rvm, 9u, 20u, 0u, 0u) != 0) rv32_ok = 0;
+        if (sg_rv32_eval_predicate(&sw->rvm, 10u, 20u, 0u, 0u) != 1) rv32_ok = 0;
+        if (sg_rv32_eval_predicate(&sw->rvm, 9u, 20u, 0u, 0u) != 0) rv32_ok = 0;
     }
     /* NC-RV32-ILLEGAL: illegal opcode 0xFFFFFFFF -> fault_code == 1 */
-    SgRv32PredicateVmL1d nc_vm;
-    memset(&nc_vm, 0, sizeof(nc_vm));
-    nc_vm.code[0] = 0xFFFFFFFFu;
-    nc_vm.code_len = 1u;
-    int rv32_nc_ill = (sg_rv32_eval_predicate(&nc_vm, 1u, 1u, 0u, 0u) == -1 && nc_vm.fault_code == 1u) ? 1 : 0;
+    memset(&sw->nc_vm, 0, sizeof(sw->nc_vm));
+    sw->nc_vm.code[0] = 0xFFFFFFFFu;
+    sw->nc_vm.code_len = 1u;
+    int rv32_nc_ill = (sg_rv32_eval_predicate(&sw->nc_vm, 1u, 1u, 0u, 0u) == -1 && sw->nc_vm.fault_code == 1u) ? 1 : 0;
     /* NC-RV32-OOB: LW x10, 4096(x0) -> out of 4 KiB sandbox -> fault_code == 2 */
-    memset(&nc_vm, 0, sizeof(nc_vm));
-    nc_vm.code[0] = (4092u << 20u) | (10u << 7u) | (2u << 12u) | 0x03u; /* LW a0, -4(x0) = 0xFFFFFFFC OOB! */
-    nc_vm.code_len = 1u;
-    int rv32_nc_oob = (sg_rv32_eval_predicate(&nc_vm, 1u, 1u, 0u, 0u) == -1 && nc_vm.fault_code == 2u) ? 1 : 0;
+    memset(&sw->nc_vm, 0, sizeof(sw->nc_vm));
+    sw->nc_vm.code[0] = (4092u << 20u) | (10u << 7u) | (2u << 12u) | 0x03u; /* LW a0, -4(x0) = 0xFFFFFFFC OOB! */
+    sw->nc_vm.code_len = 1u;
+    int rv32_nc_oob = (sg_rv32_eval_predicate(&sw->nc_vm, 1u, 1u, 0u, 0u) == -1 && sw->nc_vm.fault_code == 2u) ? 1 : 0;
     /* NC-RV32-BUDGET: BEQ x0, x0, 0 infinite loop -> halted at SG_RV32_MAX_CYCLES, fault_code == 3 */
-    memset(&nc_vm, 0, sizeof(nc_vm));
-    nc_vm.code[0] = 0x00000063u; /* BEQ x0, x0, 0 */
-    nc_vm.code_len = 1u;
-    int rv32_nc_bud = (sg_rv32_eval_predicate(&nc_vm, 1u, 1u, 0u, 0u) == -1 &&
-                       nc_vm.fault_code == 3u && nc_vm.cycles_used == SG_RV32_MAX_CYCLES) ? 1 : 0;
+    memset(&sw->nc_vm, 0, sizeof(sw->nc_vm));
+    sw->nc_vm.code[0] = 0x00000063u; /* BEQ x0, x0, 0 */
+    sw->nc_vm.code_len = 1u;
+    int rv32_nc_bud = (sg_rv32_eval_predicate(&sw->nc_vm, 1u, 1u, 0u, 0u) == -1 &&
+                       sw->nc_vm.fault_code == 3u && sw->nc_vm.cycles_used == SG_RV32_MAX_CYCLES) ? 1 : 0;
     int rv32_all_ok = (rv32_ok && rv32_nc_ill && rv32_nc_oob && rv32_nc_bud) ? 1 : 0;
 
     /* 6. Pure-glean 0.8.1 closed-world 12-law forward + _back bit-exact round-trip check */
@@ -1316,6 +1359,7 @@ static int sg_run_selftest(void) {
     printf("  \"hot_disk_write_bytes_delta\": %llu\n", (unsigned long long)hot_disk);
     printf("}\n");
 
+    munmap(sw, sizeof(SgSelftestWs));
     return all_ok ? 0 : 1;
 }
 
@@ -1426,8 +1470,8 @@ static void sg_cold_scan_worker(uint32_t wid, uint32_t s, uint32_t e, void *vctx
 }
 
 static int sg_exec_gpu_helper(const char *mode, const char *arg1, const char *arg2, const char *arg3) {
-    char exe_path[4096];
-    char gpu_bin[4096];
+    char exe_path[768];
+    char gpu_bin[768];
     ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1u);
     if (n > 0) {
         exe_path[n] = '\0';
@@ -1489,8 +1533,19 @@ static void sg_print_usage(void) {
     printf("  --selftest      Run full SG1-SG5 + v4.0 bare-silicon self-test & negative controls\n");
 }
 
-int main(int argc, char **argv) {
-    SgConfig cfg;
+typedef struct {
+    SgConfig      cfg;
+    SgFileList    fl;
+    SgTier0Plan   tier0;
+    SgSwarNfa     nfa;
+    SgT4RegexJit  jit;
+    SgFuzzyPlan2K fuzzy;
+    uint64_t      file_counts_inline[SG_INLINE_PATH_CAP];
+} SgMainWs;
+
+static int sg_main_impl(SgMainWs *mw, int argc, char **argv) {
+    SgConfig *cfgp = &mw->cfg;
+    #define cfg (*cfgp)
     memset(&cfg, 0, sizeof(cfg));
     cfg.threads = 5u; /* Cores 1..5, leaving Core 0 free for CUDA/I/O */
 
@@ -1719,11 +1774,10 @@ int main(int argc, char **argv) {
     /* Win #4: `--files` mode (list all non-ignored files matching -g/-t) */
     if (cfg.list_files_only) {
         if (n_paths == 0u) paths[n_paths++] = ".";
-        SgFileList fl;
-        if (!sg_filelist_init(&fl)) return 2;
-        for (uint32_t i = 0u; i < n_paths; ++i) sg_walk_path(&fl, paths[i], &cfg);
-        for (uint32_t i = 0u; i < fl.count; ++i) printf("%s\n", fl.arena + fl.offsets[i]);
-        sg_filelist_destroy(&fl);
+        if (!sg_filelist_init(&mw->fl)) return 2;
+        for (uint32_t i = 0u; i < n_paths; ++i) sg_walk_path(&mw->fl, paths[i], &cfg);
+        for (uint32_t i = 0u; i < mw->fl.count; ++i) printf("%s\n", mw->fl.arena + mw->fl.offsets[i]);
+        sg_filelist_destroy(&mw->fl);
         return 0;
     }
 
@@ -1806,28 +1860,27 @@ int main(int argc, char **argv) {
             if (r <= 0) break;
             sused += (size_t)r;
         }
-        SgTier0Plan st0; SgSwarNfa snfa; SgT4RegexJit sjit; SgFuzzyPlan2K sfzy;
-        memset(&st0, 0, sizeof(st0)); memset(&snfa, 0, sizeof(snfa));
-        memset(&sjit, 0, sizeof(sjit)); memset(&sfzy, 0, sizeof(sfzy));
+        memset(&mw->tier0, 0, sizeof(mw->tier0)); memset(&mw->nfa, 0, sizeof(mw->nfa));
+        memset(&mw->jit, 0, sizeof(mw->jit)); memset(&mw->fuzzy, 0, sizeof(mw->fuzzy));
         if (cfg.fuzzy_active) {
-            if (!sg_fuzzy_plan_init(&sfzy, (const uint8_t *)cfg.pattern, (uint32_t)strlen(cfg.pattern), cfg.fuzzy_k, cfg.ignore_case)) {
+            if (!sg_fuzzy_plan_init(&mw->fuzzy, (const uint8_t *)cfg.pattern, (uint32_t)strlen(cfg.pattern), cfg.fuzzy_k, cfg.ignore_case)) {
                 munmap(sbuf, scap); return 2;
             }
         } else if (cfg.fixed_strings || sg_is_pure_literal(cfg.pattern)) {
-            sg_tier0_plan_init(&st0, (const uint8_t *)cfg.pattern, (uint32_t)strlen(cfg.pattern), cfg.ignore_case, cfg.word_boundary);
+            sg_tier0_plan_init(&mw->tier0, (const uint8_t *)cfg.pattern, (uint32_t)strlen(cfg.pattern), cfg.ignore_case, cfg.word_boundary);
         } else if (sg_teddy_compile(&cfg.teddy, cfg.pattern, cfg.ignore_case)) {
             /* AVX2 Teddy active */
         } else {
-            int nfa_ok = sg_swar_nfa_compile(&snfa, cfg.pattern, cfg.ignore_case);
-            int jit_ok = sg_t4_jit_compile(&sjit, cfg.pattern, cfg.ignore_case);
+            int nfa_ok = sg_swar_nfa_compile(&mw->nfa, cfg.pattern, cfg.ignore_case);
+            int jit_ok = sg_t4_jit_compile(&mw->jit, cfg.pattern, cfg.ignore_case);
             if (!nfa_ok && !jit_ok) { munmap(sbuf, scap); return 2; }
-            if (nfa_ok && snfa.anchor_len > 0u) {
-                sg_tier0_plan_init(&st0, snfa.anchor_lit, snfa.anchor_len, cfg.ignore_case, 0u);
+            if (nfa_ok && mw->nfa.anchor_len > 0u) {
+                sg_tier0_plan_init(&mw->tier0, mw->nfa.anchor_lit, mw->nfa.anchor_len, cfg.ignore_case, 0u);
             }
         }
-        uint64_t sh = sg_search_buffer(&cfg, &st0, &sjit, &snfa, &sfzy, sbuf, sused, "<stdin>", 0);
+        uint64_t sh = sg_search_buffer(&cfg, &mw->tier0, &mw->jit, &mw->nfa, &mw->fuzzy, sbuf, sused, "<stdin>", 0);
         if (cfg.count_only && sh > 0ULL) printf("%llu\n", (unsigned long long)sh);
-        sg_t4_jit_destroy(&sjit);
+        sg_t4_jit_destroy(&mw->jit);
         munmap(sbuf, scap);
         return (sh > 0ULL) ? 0 : 1;
     }
@@ -1849,7 +1902,11 @@ int main(int argc, char **argv) {
         }
     }
 
-    SgFileList fl;
+    #define fl (mw->fl)
+    #define tier0 (mw->tier0)
+    #define nfa (mw->nfa)
+    #define jit (mw->jit)
+    #define fuzzy (mw->fuzzy)
     if (!sg_filelist_init(&fl)) return 2;
     for (uint32_t i = 0u; i < n_paths; ++i) {
         sg_walk_path(&fl, paths[i], &cfg);
@@ -1861,10 +1918,6 @@ int main(int argc, char **argv) {
         return rc;
     }
 
-    SgTier0Plan tier0;
-    SgSwarNfa nfa;
-    SgT4RegexJit jit;
-    SgFuzzyPlan2K fuzzy;
     memset(&tier0, 0, sizeof(tier0));
     memset(&nfa, 0, sizeof(nfa));
     memset(&jit, 0, sizeof(jit));
@@ -1897,9 +1950,8 @@ int main(int argc, char **argv) {
     }
 
     /* Zero-copy mmap parallel file scan (eliminates 25.6 MiB pread kernel->user copy!) */
-    uint64_t file_counts_inline[SG_INLINE_PATH_CAP];
     uint64_t *file_counts = (fl.count <= SG_INLINE_PATH_CAP)
-        ? file_counts_inline
+        ? mw->file_counts_inline
         : (uint64_t *)mmap(NULL, (size_t)fl.count * sizeof(uint64_t),
                            PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     int counts_mmapped = (fl.count > SG_INLINE_PATH_CAP) ? 1 : 0;
@@ -1936,53 +1988,59 @@ int main(int argc, char **argv) {
         }
 
         /* Win #4: Pinned physical-core parallel scan + linked IOSQE_IO_LINK on cold archives! */
+        #undef fuzzy
+        #undef jit
+        #undef nfa
+        #undef tier0
+        #undef fl
+        #undef cfg
         SgColdScanCtx cctx;
-        cctx.cfg = &cfg;
-        cctx.fl = &fl;
-        cctx.tier0 = &tier0;
-        cctx.jit = &jit;
-        cctx.nfa = &nfa;
-        cctx.fuzzy = &fuzzy;
+        cctx.cfg = &mw->cfg;
+        cctx.fl = &mw->fl;
+        cctx.tier0 = &mw->tier0;
+        cctx.jit = &mw->jit;
+        cctx.nfa = &mw->nfa;
+        cctx.fuzzy = &mw->fuzzy;
         cctx.file_counts = file_counts;
         cctx.show_path = show_path;
-        cctx.use_linked_iouring = (fl.count >= 4096u) ? 1 : 0;
+        cctx.use_linked_iouring = (mw->fl.count >= 4096u) ? 1 : 0;
 #ifdef _OPENMP
         {
-            int n_thr = (cfg.threads >= 1u && cfg.threads <= 6u) ? (int)cfg.threads : 5;
+            int n_thr = (mw->cfg.threads >= 1u && mw->cfg.threads <= 6u) ? (int)mw->cfg.threads : 5;
 #pragma omp parallel num_threads(n_thr)
             {
                 uint32_t tid = (uint32_t)omp_get_thread_num();
                 uint32_t nt = (uint32_t)omp_get_num_threads();
-                uint32_t chunk = (fl.count + nt - 1u) / nt;
+                uint32_t chunk = (mw->fl.count + nt - 1u) / nt;
                 uint32_t s = tid * chunk;
                 uint32_t e = s + chunk;
-                if (e > fl.count) e = fl.count;
+                if (e > mw->fl.count) e = mw->fl.count;
                 if (s < e) sg_cold_scan_worker(tid, s, e, &cctx);
             }
         }
 #else
-        sg_pool_run(cfg.threads, fl.count, 16u, sg_cold_scan_worker, &cctx);
+        sg_pool_run(mw->cfg.threads, mw->fl.count, 16u, sg_cold_scan_worker, &cctx);
 #endif
         uint64_t total = 0ULL;
-        for (uint32_t i = 0u; i < fl.count; ++i) {
+        for (uint32_t i = 0u; i < mw->fl.count; ++i) {
             if (file_counts[i] > 0ULL) {
                 total += file_counts[i];
-                const char *fpath = fl.arena + fl.offsets[i];
-                if (cfg.files_with_matches) printf("%s\n", fpath);
+                const char *fpath = mw->fl.arena + mw->fl.offsets[i];
+                if (mw->cfg.files_with_matches) printf("%s\n", fpath);
                 else if (show_path) printf("%s:%llu\n", fpath, (unsigned long long)file_counts[i]);
                 else printf("%llu\n", (unsigned long long)file_counts[i]);
             }
         }
-        if (counts_mmapped) munmap(file_counts, (size_t)fl.count * sizeof(uint64_t));
-        sg_t4_jit_destroy(&jit);
-        sg_filelist_destroy(&fl);
+        if (counts_mmapped) munmap(file_counts, (size_t)mw->fl.count * sizeof(uint64_t));
+        sg_t4_jit_destroy(&mw->jit);
+        sg_filelist_destroy(&mw->fl);
         return (total > 0ULL) ? 0 : 1;
     }
 
     /* Ordered line-output streaming mode */
     uint64_t total = 0ULL;
-    for (uint32_t i = 0u; i < fl.count; ++i) {
-        const char *fpath = fl.arena + fl.offsets[i];
+    for (uint32_t i = 0u; i < mw->fl.count; ++i) {
+        const char *fpath = mw->fl.arena + mw->fl.offsets[i];
         int fd = open(fpath, O_RDONLY);
         if (fd < 0) continue;
         struct stat st;
@@ -1991,13 +2049,23 @@ int main(int argc, char **argv) {
         const uint8_t *mbuf = (const uint8_t *)mmap(NULL, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
         close(fd);
         if (mbuf != MAP_FAILED) {
-            total += sg_search_buffer(&cfg, &tier0, &jit, &nfa, &fuzzy,
+            total += sg_search_buffer(&mw->cfg, &mw->tier0, &mw->jit, &mw->nfa, &mw->fuzzy,
                                       mbuf, fsz, fpath, show_path);
             munmap((void *)mbuf, fsz);
         }
     }
-    if (counts_mmapped) munmap(file_counts, (size_t)fl.count * sizeof(uint64_t));
-    sg_t4_jit_destroy(&jit);
-    sg_filelist_destroy(&fl);
+    if (counts_mmapped) munmap(file_counts, (size_t)mw->fl.count * sizeof(uint64_t));
+    sg_t4_jit_destroy(&mw->jit);
+    sg_filelist_destroy(&mw->fl);
     return (total > 0ULL) ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+    SgMainWs *mw = (SgMainWs *)mmap(NULL, sizeof(SgMainWs),
+                                    PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mw == MAP_FAILED) return 2;
+    int rc = sg_main_impl(mw, argc, argv);
+    munmap(mw, sizeof(SgMainWs));
+    return rc;
 }

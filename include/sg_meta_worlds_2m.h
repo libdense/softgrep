@@ -91,9 +91,9 @@ SG_HD uint32_t sg_meta_root_mac32(const SgMetaRoot64 *r, uint64_t k0, uint64_t k
                                r->match_count, m2, k0, k1);
 }
 
-/* Hutter 2x MDL Gate (Lean Theorem 5): accept iff bits_saved > 2 * delta_bits */
+/* Hutter 2x MDL Gate (Lean Theorem 5): accept iff bits_saved > 2 * delta_bits (overflow-safe) */
 SG_HD int sg_hutter_mdl_gate(SgMetaTowerStats *st, uint64_t bits_saved, uint64_t delta_bits) {
-    if (bits_saved > 2ULL * delta_bits) {
+    if (delta_bits <= (UINT64_MAX >> 1u) && bits_saved > (delta_bits << 1u)) {
         if (st) st->mdl_accepted++;
         return 1;
     }
@@ -139,7 +139,8 @@ SG_HD int32_t sg_meta_fork_l2_root(SgMetaCavityBank2M *bank, SgMetaTowerStats *s
     r->epoch = epoch;
     r->regime_id = regime_id;
     r->depth = (uint8_t)(par->depth + 1u);
-    r->mdl_tax_bits = (uint16_t)(par->mdl_tax_bits + (uint16_t)delta_bits);
+    uint64_t tax_sum = (uint64_t)par->mdl_tax_bits + delta_bits;
+    r->mdl_tax_bits = (tax_sum > 0xFFFFULL) ? 0xFFFFu : (uint16_t)tax_sum;
     r->n3a_and_ndeltas = (uint8_t)((xor0 != 0ULL ? 1u : 0u) | (SG_N3A_ACTIVE << 2u));
     r->limb_idx[0] = limb0;
     r->xor_mask[0] = xor0;
@@ -181,6 +182,9 @@ SG_HD uint64_t sg_meta_read_word_2lvl(const SgMetaCavityBank2M *bank,
                                       SgMetaTowerStats *st,
                                       uint32_t l2_root_id, uint32_t l1_node_id,
                                       uint32_t limb_idx, uint64_t base_word) {
+    if (!bank || !l1 || l2_root_id >= SG_META_L2_ROOTS || l1_node_id >= SG_CAVITY_L1_NODES) {
+        return base_word;
+    }
     const SgMetaRoot64 *r = &bank->roots[l2_root_id];
     const SgCavityNode64 *n = &l1->nodes[l1_node_id];
     uint64_t bit = 1ULL << (limb_idx & 63u);
@@ -192,9 +196,10 @@ SG_HD uint64_t sg_meta_read_word_2lvl(const SgMetaCavityBank2M *bank,
     uint64_t val = base_word;
     /* Apply L2 ancestor chain */
     uint32_t cur_r = l2_root_id;
-    for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_r != 0xFFFFFFFFu; ++step) {
+    for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_r < SG_META_L2_ROOTS; ++step) {
         const SgMetaRoot64 *rr = &bank->roots[cur_r];
         uint32_t nd = rr->n3a_and_ndeltas & 3u;
+        if (nd > 2u) nd = 2u;
         for (uint32_t k = 0u; k < nd; ++k) {
             if (rr->limb_idx[k] == limb_idx) val ^= rr->xor_mask[k];
         }
@@ -202,9 +207,10 @@ SG_HD uint64_t sg_meta_read_word_2lvl(const SgMetaCavityBank2M *bank,
     }
     /* Apply L1 ancestor chain */
     uint32_t cur_n = l1_node_id;
-    for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_n != 0xFFFFFFFFu; ++step) {
+    for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_n < SG_CAVITY_L1_NODES; ++step) {
         const SgCavityNode64 *nn = &l1->nodes[cur_n];
         uint32_t nd = nn->n3a_and_ndeltas & 3u;
+        if (nd > 2u) nd = 2u;
         for (uint32_t k = 0u; k < nd; ++k) {
             if (nn->limb_idx[k] == limb_idx) val ^= nn->xor_mask[k];
         }
@@ -218,12 +224,16 @@ SG_HD void sg_meta_apply_or_unwind_world(const SgMetaCavityBank2M *bank,
                                          const SgCavityTree16K *l1,
                                          uint32_t l2_root_id, uint32_t l1_node_id,
                                          uint64_t *slab_words, uint32_t n_words) {
+    if (!bank || !l1 || !slab_words || l2_root_id >= SG_META_L2_ROOTS || l1_node_id >= SG_CAVITY_L1_NODES) {
+        return;
+    }
     softgrep_world gw;
     memset(&gw, 0, sizeof(gw));
     uint32_t cur_r = l2_root_id;
-    for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_r != 0xFFFFFFFFu; ++step) {
+    for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_r < SG_META_L2_ROOTS; ++step) {
         const SgMetaRoot64 *rr = &bank->roots[cur_r];
         uint32_t nd = rr->n3a_and_ndeltas & 3u;
+        if (nd > 2u) nd = 2u;
         for (uint32_t k = 0u; k < nd; ++k) {
             if (rr->limb_idx[k] < n_words) {
                 gw.meta_word[0] = slab_words[rr->limb_idx[k]];
@@ -234,9 +244,10 @@ SG_HD void sg_meta_apply_or_unwind_world(const SgMetaCavityBank2M *bank,
         cur_r = rr->parent_root_id;
     }
     uint32_t cur_n = l1_node_id;
-    for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_n != 0xFFFFFFFFu; ++step) {
+    for (uint32_t step = 0u; step <= SG_META_MAX_DEPTH && cur_n < SG_CAVITY_L1_NODES; ++step) {
         const SgCavityNode64 *nn = &l1->nodes[cur_n];
         uint32_t nd = nn->n3a_and_ndeltas & 3u;
+        if (nd > 2u) nd = 2u;
         for (uint32_t k = 0u; k < nd; ++k) {
             if (nn->limb_idx[k] < n_words) {
                 gw.meta_word[0] = slab_words[nn->limb_idx[k]];
@@ -286,13 +297,17 @@ SG_HD int sg_l1_incremental_toggle(SgParticle16 *slab, uint32_t count,
                                    SgSealDigest128 *digest,
                                    const SgIncSealEntry20 *patches, uint32_t n_patches,
                                    uint64_t k0, uint64_t k1) {
+    if (!slab || !digest || (n_patches > 0u && !patches)) return 0;
+    /* Pre-validate all patch indices before any mutation (fail-closed atomic!) */
+    for (uint32_t p = 0u; p < n_patches; ++p) {
+        if (patches[p].index >= count) return 0;
+    }
     softgrep_world gw;
     memset(&gw, 0, sizeof(gw));
     gw.digest_lo[0] = digest->lo;
     gw.digest_hi[0] = digest->hi;
     for (uint32_t p = 0u; p < n_patches; ++p) {
         uint32_t idx = patches[p].index;
-        if (idx >= count) return 0; /* Fail-closed OOB rejection */
         gw.slab_w0[0] = slab[idx].w[0];
         gw.slab_w1[0] = slab[idx].w[1];
         gw.slab_w2[0] = slab[idx].w[2];

@@ -178,6 +178,7 @@ SG_HD int sg_fuzzy_pigeonhole_line_may_match(const SgFuzzyPlan2K *fp,
 /* Exact Myers 1999 bit-parallel Levenshtein substring distance across a line (0 heap, 0 FN!) */
 SG_HD int sg_fuzzy_match_line(const SgFuzzyPlan2K *fp, const uint8_t *line, size_t len,
                               uint32_t *out_best_dist, size_t *out_end_pos) {
+    if (!fp || (!line && len > 0u) || fp->pat_len == 0u || fp->pat_len > 64u) return 0;
     if (!sg_fuzzy_pigeonhole_line_may_match(fp, line, len)) return 0;
 
     uint64_t pv = ~0ULL;

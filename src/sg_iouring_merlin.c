@@ -379,10 +379,12 @@ void sg_read_proc_mem_and_io(uint64_t *out_rss_kb, uint64_t *out_swap_kb,
     if (out_swap_kb) *out_swap_kb = 0ULL;
     if (out_write_bytes) *out_write_bytes = 0ULL;
 
-    char tmp[4096];
+    char *tmp = (char *)mmap(NULL, 4096u, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tmp == MAP_FAILED) return;
     int fd = open("/proc/self/status", O_RDONLY);
     if (fd >= 0) {
-        ssize_t n = read(fd, tmp, sizeof(tmp) - 1u);
+        ssize_t n = read(fd, tmp, 4095u);
         close(fd);
         if (n > 0) {
             tmp[n] = '\0';
@@ -392,11 +394,12 @@ void sg_read_proc_mem_and_io(uint64_t *out_rss_kb, uint64_t *out_swap_kb,
     }
     fd = open("/proc/self/io", O_RDONLY);
     if (fd >= 0) {
-        ssize_t n = read(fd, tmp, sizeof(tmp) - 1u);
+        ssize_t n = read(fd, tmp, 4095u);
         close(fd);
         if (n > 0) {
             tmp[n] = '\0';
             if (out_write_bytes) *out_write_bytes = sg_parse_proc_u64_key(tmp, (size_t)n, "write_bytes:");
         }
     }
+    munmap(tmp, 4096u);
 }

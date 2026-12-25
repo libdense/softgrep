@@ -157,7 +157,7 @@ SG_HD uint32_t sg_feistel_round(uint32_t r, uint32_t round, uint64_t k0, uint64_
 }
 
 SG_HD uint64_t sg_softdeck_at(const SgSoftdeckShard *sd, uint64_t pos) {
-    if (sd->n_items <= 1ULL) return 0ULL;
+    if (!sd || sd->n_items <= 1ULL) return 0ULL;
     uint64_t x = pos;
     softgrep_world gw;
     for (;;) {
@@ -172,7 +172,7 @@ SG_HD uint64_t sg_softdeck_at(const SgSoftdeckShard *sd, uint64_t pos) {
 
 /* Auto-synthesized O(1) inverse via `sg_softdeck_feistel_law_back` (ZERO hand-written inverse!) */
 SG_HD uint64_t sg_softdeck_index_of(const SgSoftdeckShard *sd, uint64_t item) {
-    if (sd->n_items <= 1ULL) return 0ULL;
+    if (!sd || sd->n_items <= 1ULL) return 0ULL;
     uint64_t x = item;
     softgrep_world gw;
     for (;;) {
@@ -189,8 +189,10 @@ SG_HD uint32_t sg_shard_ckpt_mac32(const SgShardCkpt108 *c, uint64_t auth_k0, ui
     uint32_t m0 = sg_imp3_mac32_words(c->magic, c->node_id, c->num_nodes, c->flags, auth_k0, auth_k1);
     uint32_t m1 = sg_imp3_mac32_words((uint32_t)c->n_items, (uint32_t)(c->n_items >> 32u),
                                       (uint32_t)c->cursor, (uint32_t)(c->cursor >> 32u), auth_k0 ^ m0, auth_k1);
-    return sg_imp3_mac32_words((uint32_t)c->matches_so_far, (uint32_t)c->bytes_scanned,
-                               (uint32_t)c->query_hash, m1, auth_k0, auth_k1);
+    uint32_t m2 = sg_imp3_mac32_words((uint32_t)c->matches_so_far, (uint32_t)(c->matches_so_far >> 32u),
+                                      (uint32_t)c->bytes_scanned, (uint32_t)(c->bytes_scanned >> 32u), auth_k0 ^ m1, auth_k1);
+    return sg_imp3_mac32_words((uint32_t)c->query_hash, (uint32_t)(c->query_hash >> 32u),
+                               (uint32_t)(c->k0 ^ c->k1), m2, auth_k0, auth_k1);
 }
 
 SG_HD void sg_shard_ckpt_seal(SgShardCkpt108 *c, uint64_t auth_k0, uint64_t auth_k1) {

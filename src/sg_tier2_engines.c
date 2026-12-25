@@ -272,7 +272,7 @@ static void sg_t2_walk(SgT2Files *f, const char *path) {
     DIR *d = opendir(path);
     if (!d) return;
     struct dirent *de;
-    char child[4096];
+    char child[1024];
     size_t plen = strlen(path);
     int has_sl = (plen > 0u && path[plen - 1u] == '/');
     while ((de = readdir(d)) != NULL) {
@@ -310,19 +310,23 @@ int sg_run_replace_tx(const char *old_sym, const char *new_sym, const char *targ
     SgTier0Plan plan;
     sg_tier0_plan_init(&plan, (const uint8_t *)old_sym, (uint32_t)olen, 0u, 1u);
 
-    /* Build F1 Sheaf-IPR cross-file symbol dependency graph (<= 16 KiB L1d!) */
-    SgSheafGraphL1d sheaf;
-    sg_sheaf_init(&sheaf, (uint16_t)(fl.count > SG_SHEAF_MAX_SHARDS ? SG_SHEAF_MAX_SHARDS : fl.count));
-    uint32_t matched_files[SG_SHEAF_MAX_SHARDS];
+    /* Build F1 Sheaf-IPR cross-file symbol dependency graph (<= 16 KiB L1d via cold mmap!) */
+    typedef struct {
+        SgSheafGraphL1d sheaf;
+        uint32_t        matched_files[SG_SHEAF_MAX_SHARDS];
+        uint32_t        repl_per_file[SG_SHEAF_MAX_SHARDS];
+    } SgReplaceTxWs;
+    SgReplaceTxWs *ws = (SgReplaceTxWs *)mmap(NULL, sizeof(SgReplaceTxWs), PROT_READ | PROT_WRITE,
+                                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (ws == MAP_FAILED) { sg_t2_files_destroy(&fl); return -3; }
+    sg_sheaf_init(&ws->sheaf, (uint16_t)(fl.count > SG_SHEAF_MAX_SHARDS ? SG_SHEAF_MAX_SHARDS : fl.count));
     uint32_t n_matched = 0u;
-    uint32_t repl_per_file[SG_SHEAF_MAX_SHARDS];
-    memset(repl_per_file, 0, sizeof(repl_per_file));
 
     uint64_t sym_sig = sg_splitmix64(sg_hash_slice64((const uint8_t *)old_sym, olen));
     uint64_t new_sig = sg_splitmix64(sg_hash_slice64((const uint8_t *)new_sym, nlen));
     uint64_t delta_sig = sym_sig ^ new_sig;
 
-    for (uint32_t i = 0u; i < sheaf.num_shards; ++i) {
+    for (uint32_t i = 0u; i < ws->sheaf.num_shards; ++i) {
         const char *fpath = fl.paths + fl.offs[i];
         int fd = open(fpath, O_RDONLY);
         if (fd < 0) continue;
@@ -343,18 +347,18 @@ int sg_run_replace_tx(const char *old_sym, const char *new_sym, const char *targ
         }
         munmap((void *)buf, fsz);
         if (cnt > 0u) {
-            sheaf.node_sig[i] = sym_sig ^ ((uint64_t)i * 0x10001ULL);
-            repl_per_file[i] = cnt;
-            matched_files[n_matched++] = i;
+            ws->sheaf.node_sig[i] = sym_sig ^ ((uint64_t)i * 0x10001ULL);
+            ws->repl_per_file[i] = cnt;
+            ws->matched_files[n_matched++] = i;
             out_rec->replacements_total += cnt;
         }
     }
 
     /* Link every pair of files referencing old_sym into a Sheaf-IPR consistency chain! */
     for (uint32_t k = 0u; k + 1u < n_matched; ++k) {
-        (void)sg_sheaf_add_edge(&sheaf, (uint16_t)matched_files[k], (uint16_t)matched_files[k + 1u]);
+        (void)sg_sheaf_add_edge(&ws->sheaf, (uint16_t)ws->matched_files[k], (uint16_t)ws->matched_files[k + 1u]);
     }
-    out_rec->sheaf_edges_checked = sheaf.num_edges;
+    out_rec->sheaf_edges_checked = ws->sheaf.num_edges;
 
     /* Test transactional Sheaf-IPR gluing (H^1 == 0)!
      * If force_partial_nc == 1, simulate updating only the first shard (leaving callers stale -> H^1 != 0!),
@@ -362,27 +366,48 @@ int sg_run_replace_tx(const char *old_sym, const char *new_sym, const char *targ
     int sheaf_ok = 1;
     if (sheaf_gate && n_matched > 0u) {
         if (force_partial_nc && n_matched >= 2u) {
-            uint64_t saved_sig = sheaf.node_sig[matched_files[0]];
-            int glued = sg_sheaf_try_replace_shard(&sheaf, (uint16_t)matched_files[0], delta_sig);
-            out_rec->sheaf_h1_cocycles = sheaf.cocycle_count;
-            out_rec->n5_rollback_exact = (glued == 0 && sheaf.node_sig[matched_files[0]] == saved_sig) ? 1 : 0;
+            uint64_t saved_sig = ws->sheaf.node_sig[ws->matched_files[0]];
+            int glued = sg_sheaf_try_replace_shard(&ws->sheaf, (uint16_t)ws->matched_files[0], delta_sig);
+            out_rec->sheaf_h1_cocycles = ws->sheaf.cocycle_count;
+            out_rec->n5_rollback_exact = (glued == 0 && ws->sheaf.node_sig[ws->matched_files[0]] == saved_sig) ? 1 : 0;
             sheaf_ok = glued;
         } else {
             /* Synchronized rename across all linked shards (Lean Theorem 13: H^1 == 0!) */
-            uint16_t sh_ids[16];
-            uint64_t sh_del[16];
-            uint32_t batch_n = (n_matched > 16u) ? 16u : n_matched;
-            for (uint32_t k = 0u; k < batch_n; ++k) {
-                sh_ids[k] = (uint16_t)matched_files[k];
-                sh_del[k] = delta_sig;
-            }
             if (n_matched <= 16u) {
-                sheaf_ok = sg_sheaf_try_replace_batch(&sheaf, sh_ids, sh_del, batch_n);
+                uint16_t sh_ids[16];
+                uint64_t sh_del[16];
+                for (uint32_t k = 0u; k < n_matched; ++k) {
+                    sh_ids[k] = (uint16_t)ws->matched_files[k];
+                    sh_del[k] = delta_sig;
+                }
+                sheaf_ok = sg_sheaf_try_replace_batch(&ws->sheaf, sh_ids, sh_del, n_matched);
             } else {
-                for (uint32_t k = 0u; k < n_matched; ++k) sheaf.node_sig[matched_files[k]] ^= delta_sig;
-                sheaf_ok = 1;
+                softgrep_world gw;
+                memset(&gw, 0, sizeof(gw));
+                for (uint32_t k = 0u; k < n_matched; ++k) {
+                    gw.sheaf_sig[0] = ws->sheaf.node_sig[ws->matched_files[k]];
+                    sg_sheaf_n5_step_law(&gw, (int64_t)delta_sig);
+                    ws->sheaf.node_sig[ws->matched_files[k]] = gw.sheaf_sig[0];
+                }
+                for (uint16_t e = 0u; e < ws->sheaf.num_edges; ++e) {
+                    const SgSheafEdge12 *ed = &ws->sheaf.edges[e];
+                    sg_sheaf_edge_check_law(&gw, (int64_t)ws->sheaf.node_sig[ed->src],
+                                            (int64_t)ws->sheaf.node_sig[ed->dst],
+                                            (int64_t)ed->expected_sig_xor);
+                }
+                if (gw.sheaf_broken[0] > 0u) {
+                    for (uint32_t k = n_matched; k > 0u; --k) {
+                        gw.sheaf_sig[0] = ws->sheaf.node_sig[ws->matched_files[k - 1u]];
+                        sg_sheaf_n5_step_law_back(&gw, (int64_t)delta_sig);
+                        ws->sheaf.node_sig[ws->matched_files[k - 1u]] = gw.sheaf_sig[0];
+                    }
+                    ws->sheaf.cocycle_count += gw.sheaf_broken[0];
+                    sheaf_ok = 0;
+                } else {
+                    sheaf_ok = 1;
+                }
             }
-            out_rec->sheaf_h1_cocycles = sheaf.cocycle_count;
+            out_rec->sheaf_h1_cocycles = ws->sheaf.cocycle_count;
             out_rec->n5_rollback_exact = 1;
         }
     }
@@ -390,6 +415,7 @@ int sg_run_replace_tx(const char *old_sym, const char *new_sym, const char *targ
     if (!sheaf_ok) {
         out_rec->committed = 0;
         out_rec->files_modified = 0u;
+        munmap(ws, sizeof(SgReplaceTxWs));
         sg_t2_files_destroy(&fl);
         return 1; /* Clean fail-closed H^1 != 0 rollback (0 B disk modified!) */
     }
@@ -398,10 +424,10 @@ int sg_run_replace_tx(const char *old_sym, const char *new_sym, const char *targ
     const size_t stage_cap = 1024u * 1024u;
     uint8_t *stage = (uint8_t *)mmap(NULL, stage_cap, PROT_READ | PROT_WRITE,
                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (stage == MAP_FAILED) { sg_t2_files_destroy(&fl); return -3; }
+    if (stage == MAP_FAILED) { munmap(ws, sizeof(SgReplaceTxWs)); sg_t2_files_destroy(&fl); return -3; }
 
     for (uint32_t k = 0u; k < n_matched; ++k) {
-        uint32_t fi = matched_files[k];
+        uint32_t fi = ws->matched_files[k];
         const char *fpath = fl.paths + fl.offs[fi];
         int fd = open(fpath, O_RDONLY);
         if (fd < 0) continue;
@@ -437,6 +463,7 @@ int sg_run_replace_tx(const char *old_sym, const char *new_sym, const char *targ
         if (overflow) {
             munmap((void *)orig, fsz);
             munmap(stage, stage_cap);
+            munmap(ws, sizeof(SgReplaceTxWs));
             sg_t2_files_destroy(&fl);
             out_rec->committed = 0;
             return -4;
@@ -461,6 +488,7 @@ int sg_run_replace_tx(const char *old_sym, const char *new_sym, const char *targ
 
     out_rec->committed = dry_run ? 0 : 1;
     munmap(stage, 1024u * 1024u);
+    munmap(ws, sizeof(SgReplaceTxWs));
     sg_t2_files_destroy(&fl);
     return 0;
 }
@@ -537,22 +565,36 @@ int sg_run_git_worlds_search(const char *repo_dir, const char *pattern,
         (void)waitpid(pid, &ws, 0);
         return -3;
     }
-    SgCavityTree16K l1;
+    SgCavityTree16K *l1 = (SgCavityTree16K *)mmap(
+        NULL, sizeof(SgCavityTree16K), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *line = (char *)mmap(NULL, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (l1 == MAP_FAILED || line == MAP_FAILED) {
+        if (l1 != MAP_FAILED) munmap(l1, sizeof(SgCavityTree16K));
+        if (line != MAP_FAILED) munmap(line, 4096u);
+        munmap(rbuf, rbuf_cap);
+        munmap(commit_meta, meta_sz);
+        munmap(diff_slab, slab_cap);
+        munmap(commit_blooms, blooms_sz);
+        munmap(bank, sizeof(SgMetaCavityBank2M));
+        close(pfd[0]);
+        int ws = 0;
+        (void)waitpid(pid, &ws, 0);
+        return -3;
+    }
     SgMetaTowerStats st;
-    sg_meta_tower_init(bank, &l1, &st, SG_VAULT_AUTH_K0, SG_VAULT_AUTH_K1);
+    sg_meta_tower_init(bank, l1, &st, SG_VAULT_AUTH_K0, SG_VAULT_AUTH_K1);
     uint32_t *commit_off = commit_meta;
     uint32_t *commit_len = commit_meta + max_commits;
 
     uint32_t n_commits = 0u;
     size_t slab_used = 0u;
-    char line[4096];
     size_t line_len = 0u;
     for (;;) {
         ssize_t nr = read(pfd[0], rbuf, rbuf_cap);
         if (nr <= 0) break;
         for (ssize_t bi = 0; bi < nr; ++bi) {
             char ch = rbuf[bi];
-            if (ch != '\n' && line_len + 1u < sizeof(line)) {
+            if (ch != '\n' && line_len + 1u < 4096u) {
                 line[line_len++] = ch;
                 continue;
             }
@@ -622,11 +664,13 @@ int sg_run_git_worlds_search(const char *repo_dir, const char *pattern,
     uint64_t words[64], orig[64];
     for (uint32_t i = 0u; i < 64u; ++i) { words[i] = orig[i] = sg_splitmix64(i + 1u); }
     if (st.root_count > 1u) {
-        sg_meta_apply_or_unwind_world(bank, &l1, 1u, 0u, words, 64u);
-        sg_meta_apply_or_unwind_world(bank, &l1, 1u, 0u, words, 64u);
+        sg_meta_apply_or_unwind_world(bank, l1, 1u, 0u, words, 64u);
+        sg_meta_apply_or_unwind_world(bank, l1, 1u, 0u, words, 64u);
     }
     out_rec->n5_unwind_exact = (memcmp(words, orig, sizeof(words)) == 0) ? 1 : 0;
 
+    munmap(line, 4096u);
+    munmap(l1, sizeof(SgCavityTree16K));
     munmap(rbuf, rbuf_cap);
     munmap(commit_meta, meta_sz);
     munmap(diff_slab, slab_cap);

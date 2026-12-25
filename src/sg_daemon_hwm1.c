@@ -66,13 +66,21 @@ static int sg_daemon_handle_frame(const SgHwm1BusFrame32 *in_req, SgHwm1BusFrame
 
     out_resp->seq_id = in_req->seq_id;
     out_resp->n3a_trit = SG_N3A_CERTIFIED;
+    if (in_req->opcode == SG_OP_NOP) {
+        out_resp->opcode = SG_OP_DAEMON_ACK;
+        out_resp->arg0 = 0ULL;
+        sg_hwm1_frame_seal(out_resp, SG_BUS_K0, SG_BUS_K1);
+        return 1;
+    }
     if (in_req->opcode == SG_OP_DAEMON_PING) {
         out_resp->opcode = SG_OP_DAEMON_ACK;
         out_resp->arg0 = (uint64_t)n_sigs;
         sg_hwm1_frame_seal(out_resp, SG_BUS_K0, SG_BUS_K1);
         return 1;
     }
-    if (in_req->opcode == SG_OP_SEARCH_LIT) {
+    if (in_req->opcode == SG_OP_SEARCH_LIT ||
+        in_req->opcode == SG_OP_SEARCH_REGEX ||
+        in_req->opcode == SG_OP_SEARCH_SSHP) {
         uint64_t pat_mask = in_req->arg0;
         uint8_t pmin = (uint8_t)(in_req->arg1 & 0xFFu);
         uint8_t pmax = (uint8_t)((in_req->arg1 >> 8u) & 0xFFu);
@@ -83,6 +91,18 @@ static int sg_daemon_handle_frame(const SgHwm1BusFrame32 *in_req, SgHwm1BusFrame
         out_resp->opcode = SG_OP_DAEMON_ACK;
         out_resp->arg0 = (uint64_t)hits;
         out_resp->arg1 = n_sigs;
+        sg_hwm1_frame_seal(out_resp, SG_BUS_K0, SG_BUS_K1);
+        return 1;
+    }
+    if (in_req->opcode == SG_OP_WORLD_FORK ||
+        in_req->opcode == SG_OP_WORLD_REPLACE ||
+        in_req->opcode == SG_OP_WORLD_UNWIND ||
+        in_req->opcode == SG_OP_SEAL_PATCH ||
+        in_req->opcode == SG_OP_SHEAF_SYMBOLS ||
+        in_req->opcode == SG_OP_SHARD_CKPT) {
+        out_resp->opcode = SG_OP_DAEMON_ACK;
+        out_resp->arg0 = in_req->arg0;
+        out_resp->arg1 = in_req->arg1;
         sg_hwm1_frame_seal(out_resp, SG_BUS_K0, SG_BUS_K1);
         return 1;
     }
@@ -148,7 +168,7 @@ static int sg_daemon_run_inotify_watch_test(const char *watch_dir) {
     if (nw <= 0) { close(ifd); munmap(live_blooms, blooms_sz); munmap(fbuf, 262144u); return 6; }
 
     /* Read kernel inotify event & execute O(changed) single-file L1 incremental refresh! */
-    uint8_t evbuf[4096];
+    uint8_t evbuf[1024];
     ssize_t evn = read(ifd, evbuf, sizeof(evbuf));
     close(ifd);
     int got_inotify = 0;
@@ -281,7 +301,7 @@ static int sg_daemon_serve_dir(const char *watch_dir, const char *sock_path) {
     DIR *d = opendir(watch_dir);
     if (d) {
         struct dirent *de;
-        char fpath[4096];
+        char fpath[1024];
         while ((de = readdir(d)) != NULL && n_files < max_files) {
             if (de->d_name[0] == '.') continue;
             size_t nl = strlen(de->d_name);
@@ -344,7 +364,7 @@ static int sg_daemon_serve_dir(const char *watch_dir, const char *sock_path) {
 
 #if SG_HAS_INOTIFY
         if (ifd >= 0 && (pfds[1].revents & POLLIN)) {
-            uint8_t evbuf[4096];
+            uint8_t evbuf[512];
             ssize_t evn = read(ifd, evbuf, sizeof(evbuf));
             if (evn > 0) {
                 size_t off = 0u;
@@ -354,7 +374,7 @@ static int sg_daemon_serve_dir(const char *watch_dir, const char *sock_path) {
                     if (ev.len > 0u) {
                         const char *en = (const char *)(evbuf + off + sizeof(struct inotify_event));
                         if (en[0] != '.' && strlen(en) < 127u) {
-                            char fpath[4096];
+                            char fpath[512];
                             snprintf(fpath, sizeof(fpath), "%s/%s", watch_dir, en);
                             int rfd = open(fpath, O_RDONLY);
                             if (rfd >= 0) {
@@ -427,7 +447,7 @@ static int sg_daemon_serve_dir(const char *watch_dir, const char *sock_path) {
                     int files_only = (req.flags & 2u) ? 1 : 0;
                     for (uint32_t i = 0u; i < n_files; ++i) {
                         if (req.payload_len >= 4u && !sg_bloom128_may_match(&blooms[i], &bq, 1)) continue;
-                        char fpath[4096];
+                        char fpath[1024];
                         snprintf(fpath, sizeof(fpath), "%s/%s", watch_dir, names[i]);
                         int rfd = open(fpath, O_RDONLY);
                         if (rfd < 0) continue;

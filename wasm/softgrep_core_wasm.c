@@ -68,7 +68,10 @@ uint32_t sg_wasm_selftest_digest(void) {
     /* 1. Golay [24,12,8] 3-bit error correction check across 64 codewords */
     for (uint32_t m = 0u; m < 64u; ++m) {
         uint32_t cw = sg_golay24_encode(m * 61u);
-        uint32_t noisy = cw ^ (1u << (m % 24u)) ^ (1u << ((m + 7u) % 24u)) ^ (1u << ((m + 15u) % 24u));
+        uint32_t b0 = m; while (b0 >= 24u) b0 -= 24u;
+        uint32_t b1 = b0 + 7u; if (b1 >= 24u) b1 -= 24u;
+        uint32_t b2 = b0 + 15u; if (b2 >= 24u) b2 -= 24u;
+        uint32_t noisy = cw ^ (1u << b0) ^ (1u << b1) ^ (1u << b2);
         uint32_t err = 0u;
         uint32_t rec = sg_golay24_canonical_snap(noisy, &err);
         if (rec != cw || err != 3u) return 0u;

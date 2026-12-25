@@ -3,7 +3,7 @@ CLANG   ?= clang-19
 NVCC    ?= nvcc
 LEAN    ?= lean
 NODE    ?= node
-GLEAN   ?= /home/meganerd/colony-workflows/glean/.build/toolchain/bin/glean
+GLEAN   ?= $(HOME)/colony-workflows/glean/.build/toolchain/bin/glean
 PREFIX  ?= $(HOME)/.local
 
 CFLAGS_BASE := -std=c11 -O3 -ffp-contract=off -Wall -Wextra -Werror -Iinclude -Ibuild

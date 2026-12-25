@@ -46,8 +46,11 @@ SG_STATIC_ASSERT(sizeof(SgSshpFileHdr40) == 40u, "SgSshpFileHdr40 must be exact 
 static uint32_t sg_sshp_file_mac32(const SgSshpFileHdr40 *h) {
     uint32_t m0 = sg_imp3_mac32_words(h->magic, h->run_count, h->tile_count, h->delta_count,
                                       SG_VAULT_AUTH_K0, SG_VAULT_AUTH_K1);
+    uint32_t m1 = sg_imp3_mac32_words((uint32_t)h->direct_words_count,
+                                      (uint32_t)(h->direct_words_count >> 32u),
+                                      h->procedural_tiles, m0, SG_VAULT_AUTH_K0, SG_VAULT_AUTH_K1);
     return sg_imp3_mac32_words((uint32_t)h->raw_bytes, (uint32_t)(h->raw_bytes >> 32u),
-                               h->procedural_tiles, m0, SG_VAULT_AUTH_K0, SG_VAULT_AUTH_K1);
+                               h->procedural_tiles, m1, SG_VAULT_AUTH_K0, SG_VAULT_AUTH_K1);
 }
 
 static int sg_v_skip_dir(const char *name, int include_hidden, int no_ignore) {
@@ -90,7 +93,7 @@ static void sg_v_walk(SgVaultWalk *w, const char *path, int include_hidden, int 
     DIR *d = opendir(path);
     if (!d) return;
     struct dirent *de;
-    char child[4096];
+    char child[1024];
     size_t plen = strlen(path);
     int has_sl = (plen > 0u && path[plen - 1u] == '/');
     while ((de = readdir(d)) != NULL) {
@@ -180,8 +183,15 @@ int sg_vault_build(const char *root_path, const char *vault_path, int include_hi
     }
 
     /* Build Level-0 exact 16 KiB L1d Super-Block OR-Rollup (Lean Theorem 7: 0 FN!) */
-    SgSuperBlockTable16K supers;
-    memset(&supers, 0, sizeof(supers));
+    SgSuperBlockTable16K *supers = (SgSuperBlockTable16K *)mmap(
+        NULL, sizeof(SgSuperBlockTable16K), PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (supers == MAP_FAILED) {
+        munmap(chunks, chunks_bytes);
+        munmap(w.paths, max_path_bytes);
+        munmap(w.files, (size_t)max_files * sizeof(SgVaultFile32));
+        return -2;
+    }
     uint32_t num_supers = (total_chunks + SG_VAULT_CHUNKS_PER_SUP - 1u) / SG_VAULT_CHUNKS_PER_SUP;
     if (num_supers > SG_VAULT_SUPER_MAX) num_supers = SG_VAULT_SUPER_MAX;
     for (uint32_t s = 0u; s < num_supers; ++s) {
@@ -199,11 +209,11 @@ int sg_vault_build(const char *root_path, const char *vault_path, int include_hi
             if (chunks[c].byte_min < lo) lo = chunks[c].byte_min;
             if (chunks[c].byte_max > hi) hi = chunks[c].byte_max;
         }
-        supers.super[s].trigram_mask64 = mask;
-        supers.super[s].byte_min = lo;
-        supers.super[s].byte_max = hi;
-        supers.super[s].file_id = s;
-        supers.super[s].n3a_and_flags = any_active ? SG_N3A_ACTIVE : SG_N3A_VACUUM;
+        supers->super[s].trigram_mask64 = mask;
+        supers->super[s].byte_min = lo;
+        supers->super[s].byte_max = hi;
+        supers->super[s].file_id = s;
+        supers->super[s].n3a_and_flags = any_active ? SG_N3A_ACTIVE : SG_N3A_VACUUM;
     }
 
     /* Compute L1 additive 128-bit seal over all SgChunkBloom128 headers */
@@ -240,7 +250,7 @@ int sg_vault_build(const char *root_path, const char *vault_path, int include_hi
         rc = -3;
     } else {
         if (sg_write_all_fd(out_fd, &hdr, sizeof(hdr)) != 0 ||
-            sg_write_all_fd(out_fd, &supers, sizeof(supers)) != 0 ||
+            sg_write_all_fd(out_fd, supers, sizeof(*supers)) != 0 ||
             (total_chunks > 0u && sg_write_all_fd(out_fd, chunks, (size_t)total_chunks * sizeof(SgChunkBloom128)) != 0) ||
             (files_sz > 0u && sg_write_all_fd(out_fd, w.files, files_sz) != 0) ||
             (path_aligned > 0u && sg_write_all_fd(out_fd, w.paths, path_aligned) != 0)) {
@@ -248,6 +258,7 @@ int sg_vault_build(const char *root_path, const char *vault_path, int include_hi
         }
         close(out_fd);
     }
+    munmap(supers, sizeof(*supers));
 
     munmap(chunks, chunks_bytes);
     munmap(w.paths, max_path_bytes);
@@ -395,17 +406,23 @@ int sg_vault_query_fuzzy(const char *vault_path, const char *pattern, uint8_t ma
     const SgVaultFile32 *files = (const SgVaultFile32 *)(vbuf + hdr.files_off);
     const char *paths = (const char *)(vbuf + hdr.files_off + (size_t)hdr.num_files * sizeof(SgVaultFile32));
 
-    SgFuzzyPlan2K fp;
-    if (!sg_fuzzy_plan_init(&fp, (const uint8_t *)pattern, (uint32_t)strlen(pattern), max_k, ignore_case)) {
+    SgFuzzyPlan2K *fp = (SgFuzzyPlan2K *)mmap(NULL, sizeof(SgFuzzyPlan2K), PROT_READ | PROT_WRITE,
+                                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (fp == MAP_FAILED) {
+        munmap((void *)vbuf, vsz);
+        return -3;
+    }
+    if (!sg_fuzzy_plan_init(fp, (const uint8_t *)pattern, (uint32_t)strlen(pattern), max_k, ignore_case)) {
+        munmap(fp, sizeof(SgFuzzyPlan2K));
         munmap((void *)vbuf, vsz);
         return -5;
     }
 
     SgBloomQuery p_bq[5];
     SgTier0Plan pplans[5];
-    for (uint32_t p = 0u; p < fp.n_pieces; ++p) {
-        sg_bloom_query_init(&p_bq[p], fp.pat + fp.piece_off[p], fp.piece_len[p]);
-        sg_tier0_plan_init(&pplans[p], fp.pat + fp.piece_off[p], fp.piece_len[p], ignore_case, 0u);
+    for (uint32_t p = 0u; p < fp->n_pieces; ++p) {
+        sg_bloom_query_init(&p_bq[p], fp->pat + fp->piece_off[p], fp->piece_len[p]);
+        sg_tier0_plan_init(&pplans[p], fp->pat + fp->piece_off[p], fp->piece_len[p], ignore_case, 0u);
     }
 
     uint8_t *rbuf = (uint8_t *)mmap(NULL, 262144u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -417,8 +434,8 @@ int sg_vault_query_fuzzy(const char *vault_path, const char *pattern, uint8_t ma
         if (ignore_case) {
             any_piece = 1;
         } else {
-            for (uint32_t p = 0u; p < fp.n_pieces; ++p) {
-                if (fp.piece_len[p] < 4u || sg_bloom128_may_match(&chunks[c], &p_bq[p], 1)) {
+            for (uint32_t p = 0u; p < fp->n_pieces; ++p) {
+                if (fp->piece_len[p] < 4u || sg_bloom128_may_match(&chunks[c], &p_bq[p], 1)) {
                     any_piece = 1;
                     break;
                 }
@@ -455,13 +472,13 @@ int sg_vault_query_fuzzy(const char *vault_path, const char *pattern, uint8_t ma
         uint64_t fhits = 0ULL;
         size_t pos = 0u;
         while (pos < fsz) {
-            size_t bm = sg_simd_find_any_piece_avx2(pplans, fp.n_pieces, mbuf, fsz, pos);
+            size_t bm = sg_simd_find_any_piece_avx2(pplans, fp->n_pieces, mbuf, fsz, pos);
             if (bm >= fsz) break;
             size_t ls = bm;
             while (ls > pos && mbuf[ls - 1u] != (uint8_t)'\n') ls--;
             const void *nl = memchr(mbuf + bm, '\n', fsz - bm);
             size_t le = nl ? (size_t)((const uint8_t *)nl - mbuf) : fsz;
-            if (sg_fuzzy_match_line(&fp, mbuf + ls, le - ls, NULL, NULL)) fhits++;
+            if (sg_fuzzy_match_line(fp, mbuf + ls, le - ls, NULL, NULL)) fhits++;
             pos = (le < fsz) ? (le + 1u) : fsz;
         }
         if (fhits > 0ULL) {
@@ -472,6 +489,7 @@ int sg_vault_query_fuzzy(const char *vault_path, const char *pattern, uint8_t ma
     }
 
     if (rbuf && rbuf != MAP_FAILED) munmap(rbuf, 262144u);
+    munmap(fp, sizeof(SgFuzzyPlan2K));
     if (out_chunks_total) *out_chunks_total = hdr.num_chunks;
     if (out_chunks_pruned) *out_chunks_pruned = pruned;
     if (out_matches) *out_matches = total_hits;
@@ -521,10 +539,21 @@ int sg_vault_query_batch_file(const char *vault_path, const char *queries_file,
     const SgVaultFile32 *files = (const SgVaultFile32 *)(vbuf + hdr.files_off);
     const char *paths = (const char *)(vbuf + hdr.files_off + (size_t)hdr.num_files * sizeof(SgVaultFile32));
 
-    /* Load up to 4,096 queries into fixed cold buffer (0 hot malloc!) */
-    const uint8_t *q_ptrs[4096];
-    uint32_t q_lens[4096];
-    SgBloomQuery q_bqs[4096];
+    /* Load up to 4,096 queries into fixed cold mmap buffer (0 hot malloc, <= 2 KiB stack!) */
+    typedef struct {
+        const uint8_t *q_ptrs[4096];
+        uint32_t       q_lens[4096];
+        SgBloomQuery   q_bqs[4096];
+        uint32_t       hit_q[4096];
+    } SgBatchWorkspace;
+    SgBatchWorkspace *bw = (SgBatchWorkspace *)mmap(
+        NULL, sizeof(SgBatchWorkspace), PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (bw == MAP_FAILED) {
+        munmap((void *)vbuf, vsz);
+        munmap((void *)qbuf, qsz);
+        return -3;
+    }
     uint32_t n_queries = 0u;
 
     size_t qpos = 0u;
@@ -534,9 +563,9 @@ int sg_vault_query_batch_file(const char *vault_path, const char *queries_file,
         size_t llen = le - qpos;
         if (llen > 0u && qbuf[qpos + llen - 1u] == '\r') llen--;
         if (llen >= 4u) {
-            q_ptrs[n_queries] = qbuf + qpos;
-            q_lens[n_queries] = (uint32_t)llen;
-            sg_bloom_query_init(&q_bqs[n_queries], qbuf + qpos, llen);
+            bw->q_ptrs[n_queries] = qbuf + qpos;
+            bw->q_lens[n_queries] = (uint32_t)llen;
+            sg_bloom_query_init(&bw->q_bqs[n_queries], qbuf + qpos, llen);
             n_queries++;
         }
         qpos = (le < qsz) ? (le + 1u) : qsz;
@@ -547,14 +576,13 @@ int sg_vault_query_batch_file(const char *vault_path, const char *queries_file,
     uint64_t total_hits = 0ULL;
     uint64_t total_pruned = 0ULL;
     uint8_t *rbuf = (uint8_t *)mmap(NULL, 262144u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    uint32_t hit_q[4096];
 
     for (uint32_t c = 0u; c < hdr.num_chunks; ++c) {
         const SgChunkBloom128 *blk = &chunks[c];
         uint32_t n_hit_q = 0u;
         for (uint32_t q = 0u; q < n_queries; ++q) {
-            if (sg_bloom128_may_match(blk, &q_bqs[q], 1)) {
-                hit_q[n_hit_q++] = q;
+            if (sg_bloom128_may_match(blk, &bw->q_bqs[q], 1)) {
+                bw->hit_q[n_hit_q++] = q;
             } else {
                 total_pruned++;
             }
@@ -574,9 +602,9 @@ int sg_vault_query_batch_file(const char *vault_path, const char *queries_file,
             ssize_t nr = pread(fd, rbuf, clen, (off_t)coff);
             if (nr > 0) {
                 for (uint32_t k = 0u; k < n_hit_q; ++k) {
-                    uint32_t qi = hit_q[k];
+                    uint32_t qi = bw->hit_q[k];
                     SgTier0Plan pl;
-                    sg_tier0_plan_init(&pl, q_ptrs[qi], q_lens[qi], 0u, 0u);
+                    sg_tier0_plan_init(&pl, bw->q_ptrs[qi], bw->q_lens[qi], 0u, 0u);
                     total_hits += sg_tier0_scan_lines(&pl, rbuf, (size_t)nr, NULL, 0u, NULL);
                 }
             }
@@ -585,6 +613,7 @@ int sg_vault_query_batch_file(const char *vault_path, const char *queries_file,
     }
 
     if (rbuf && rbuf != MAP_FAILED) munmap(rbuf, 262144u);
+    munmap(bw, sizeof(SgBatchWorkspace));
     if (out_total_queries) *out_total_queries = n_queries;
     if (out_total_hits) *out_total_hits = total_hits;
     if (out_chunks_pruned) *out_chunks_pruned = total_pruned;
@@ -779,8 +808,12 @@ int sg_sshp_search_file(const char *sshp_path, const char *pattern,
 
     uint64_t runs_sz = (uint64_t)fhdr.run_count * (uint64_t)sizeof(SgSshpRun64);
     uint64_t deltas_sz = (uint64_t)fhdr.delta_count * (uint64_t)sizeof(SgSshpDelta16);
-    uint64_t dir_sz = fhdr.direct_words_count * (uint64_t)sizeof(uint64_t);
     uint64_t runs_off = (uint64_t)sizeof(SgSshpFileHdr40);
+    if (fhdr.direct_words_count > ((uint64_t)fsz / (uint64_t)sizeof(uint64_t))) {
+        munmap((void *)buf, fsz);
+        return -5;
+    }
+    uint64_t dir_sz = fhdr.direct_words_count * (uint64_t)sizeof(uint64_t);
     if (runs_sz > (uint64_t)fsz - runs_off ||
         deltas_sz > (uint64_t)fsz - runs_off - runs_sz ||
         dir_sz > (uint64_t)fsz - runs_off - runs_sz - deltas_sz) {

@@ -72,7 +72,9 @@ __host__ __device__ static inline uint32_t sg_gpu_myers_fuzzy_line(uint32_t line
     int inject_typo = ((line_id & 255u) == 77u) ? 1 : 0;
 
     for (uint32_t j = 0u; j < 64u; ++j) {
-        uint8_t c = (uint8_t)('a' + ((line_id + j * 7u) % 26u));
+        uint32_t v26 = line_id + j * 7u;
+        uint32_t q26 = v26 / 26u;
+        uint8_t c = (uint8_t)('a' + (v26 - q26 * 26u));
         if (inject_typo && j >= 16u && j < 31u) {
             /* "softspase_oracl" (1 sub + 1 del = exact edit distance 2!) */
             uint32_t k = j - 16u;
@@ -147,7 +149,8 @@ __host__ __device__ static inline uint32_t sg_eval_candidate_5phase(
      *   -  6% repairable defect candidates (N2 sparse XOR patch fixes them!)
      *   -  4% fatal/Byzantine negative controls (MUST be 100% quarantined!) */
     uint64_t h = sg_splitmix64((uint64_t)cid ^ seed);
-    uint32_t bucket = (uint32_t)(h % 100ULL);
+    uint64_t q100 = h / 100ULL;
+    uint32_t bucket = (uint32_t)(h - q100 * 100ULL);
     uint32_t defect_mask = 0u;
     uint32_t is_fatal = 0u;
     if (bucket >= 96u) {

@@ -60,11 +60,13 @@ static int sg_v5_read_all(int fd, void *buf, size_t len) {
  * ============================================================================ */
 
 void sg_daemon_socket_path(const char *dir_path, char *out_path, size_t out_cap) {
-    char resolved[4096];
-    const char *canon = realpath(dir_path, resolved);
+    char *resolved = (char *)mmap(NULL, 4096u, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const char *canon = (resolved != MAP_FAILED) ? realpath(dir_path, resolved) : NULL;
     if (!canon) canon = dir_path;
     uint64_t h = sg_splitmix64(sg_hash_slice64((const uint8_t *)canon, strlen(canon)));
     snprintf(out_path, out_cap, "/tmp/softgrepd_%016llx.sock", (unsigned long long)h);
+    if (resolved != MAP_FAILED) munmap(resolved, 4096u);
 }
 
 static void sg_resolve_sibling_bin(const char *name, char *out, size_t cap) {
@@ -149,15 +151,17 @@ int sg_daemon_try_query(const char *dir_path, const char *pattern,
 }
 
 int sg_daemon_start_watch(const char *dir_path) {
-    char resolved[4096];
+    char *resolved = (char *)mmap(NULL, 4096u, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (resolved == MAP_FAILED) return -1;
     const char *canon = realpath(dir_path, resolved);
-    if (!canon) return -1;
-    char spath[96], dbin[4096];
+    if (!canon) { munmap(resolved, 4096u); return -1; }
+    char spath[96], dbin[1024];
     sg_daemon_socket_path(canon, spath, sizeof(spath));
     sg_resolve_sibling_bin("softgrep_daemon", dbin, sizeof(dbin));
 
     pid_t pid = fork();
-    if (pid < 0) return -2;
+    if (pid < 0) { munmap(resolved, 4096u); return -2; }
     if (pid == 0) {
         setsid();
         int dn = open("/dev/null", O_RDWR);
@@ -196,6 +200,7 @@ int sg_daemon_start_watch(const char *dir_path) {
                     close(sfd);
                     printf("{\"watching\":\"%s\",\"socket\":\"%s\",\"files_indexed\":%llu}\n",
                            canon, spath, (unsigned long long)ack.arg0);
+                    munmap(resolved, 4096u);
                     return 0;
                 }
             }
@@ -204,6 +209,7 @@ int sg_daemon_start_watch(const char *dir_path) {
         struct timespec sl = { 0, 10000000L }; /* 10 ms */
         nanosleep(&sl, NULL);
     }
+    munmap(resolved, 4096u);
     return -3;
 }
 
@@ -298,17 +304,17 @@ static uint32_t sg_git_ingest_range(const char *repo_dir, const char *range_arg,
     close(pfd[1]);
 
     size_t rcap = 65536u;
-    char *rbuf = (char *)mmap(NULL, rcap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *rbuf = (char *)mmap(NULL, rcap + 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     uint32_t added = 0u;
     if (rbuf != MAP_FAILED) {
-        char line[4096];
+        char *line = rbuf + rcap;
         size_t llen = 0u;
         for (;;) {
             ssize_t nr = read(pfd[0], rbuf, rcap);
             if (nr <= 0) break;
             for (ssize_t bi = 0; bi < nr; ++bi) {
                 char ch = rbuf[bi];
-                if (ch != '\n' && llen + 1u < sizeof(line)) { line[llen++] = ch; continue; }
+                if (ch != '\n' && llen + 1u < 4096u) { line[llen++] = ch; continue; }
                 line[llen] = '\0';
                 if (llen >= 22u && memcmp(line, "===COMMIT ", 10u) == 0) {
                     if (added > 0u) {
@@ -339,7 +345,7 @@ static uint32_t sg_git_ingest_range(const char *repo_dir, const char *range_arg,
             lens[last] = (uint32_t)(*slab_used - offs[last]);
             sg_bloom128_build(&blooms[last], slab + offs[last], lens[last], last);
         }
-        munmap(rbuf, rcap);
+        munmap(rbuf, rcap + 4096u);
     }
     close(pfd[0]);
     int ws = 0;
@@ -358,7 +364,7 @@ int sg_run_git_worlds_persistent(const char *repo_dir, const char *pattern,
     char head12[13];
     if (!sg_git_get_head12(repo_dir, head12)) return -2;
 
-    char cache_path[4096];
+    char cache_path[1024];
     snprintf(cache_path, sizeof(cache_path), "%s/.git/softgrep.gitw.hwm1", repo_dir);
 
     /* Fast path: check existing HWM1-sealed .gitw.hwm1 cache! */
@@ -659,7 +665,7 @@ int sg_glob_match(const char *pat, const char *str) {
 
 void sg_gitignore_load_dir(SgGitIgnoreSet *gi, const char *dir_path) {
     if (!gi || !dir_path) return;
-    char ipath[4096];
+    char ipath[1024];
     snprintf(ipath, sizeof(ipath), "%s/.gitignore", dir_path);
     int fd = open(ipath, O_RDONLY);
     if (fd < 0) {
@@ -667,10 +673,11 @@ void sg_gitignore_load_dir(SgGitIgnoreSet *gi, const char *dir_path) {
         fd = open(ipath, O_RDONLY);
         if (fd < 0) return;
     }
-    char buf[8192];
-    ssize_t nr = read(fd, buf, sizeof(buf) - 1u);
+    char *buf = (char *)mmap(NULL, 8192u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (buf == MAP_FAILED) { close(fd); return; }
+    ssize_t nr = read(fd, buf, 8191u);
     close(fd);
-    if (nr <= 0) return;
+    if (nr <= 0) { munmap(buf, 8192u); return; }
     buf[nr] = '\0';
 
     size_t pos = 0u;
@@ -696,6 +703,7 @@ void sg_gitignore_load_dir(SgGitIgnoreSet *gi, const char *dir_path) {
         }
         pos = (le < len) ? (le + 1u) : len;
     }
+    munmap(buf, 8192u);
 }
 
 int sg_gitignore_is_ignored(const SgGitIgnoreSet *gi, const char *name, int is_dir) {
@@ -754,7 +762,7 @@ static void sg_clone_walk_dir(char *paths, size_t *pused, size_t pcap,
     DIR *d = opendir(path);
     if (!d) return;
     struct dirent *de;
-    char child[4096];
+    char child[1024];
     size_t plen = strlen(path);
     int hsl = (plen > 0u && path[plen - 1u] == '/');
     while ((de = readdir(d)) != NULL) {
@@ -929,35 +937,43 @@ int sg_run_cluster_fanout(const char *nodes_file, const char *pattern,
     if (!nodes_file || !pattern || !target_path || !out_rec) return -1;
     memset(out_rec, 0, sizeof(*out_rec));
 
+    typedef struct {
+        char nbuf[4096];
+        char nodes[16][256];
+        char self_bin[4096];
+        char rbuf[4096];
+        char rcmd[1024];
+    } SgClusterWs;
+    SgClusterWs *cws = (SgClusterWs *)mmap(NULL, sizeof(SgClusterWs), PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (cws == MAP_FAILED) return -2;
+
     int fd = open(nodes_file, O_RDONLY);
-    if (fd < 0) return -1;
-    char nbuf[4096];
-    ssize_t nr = read(fd, nbuf, sizeof(nbuf) - 1u);
+    if (fd < 0) { munmap(cws, sizeof(SgClusterWs)); return -1; }
+    ssize_t nr = read(fd, cws->nbuf, sizeof(cws->nbuf) - 1u);
     close(fd);
-    if (nr <= 0) return -2;
-    nbuf[nr] = '\0';
+    if (nr <= 0) { munmap(cws, sizeof(SgClusterWs)); return -2; }
+    cws->nbuf[nr] = '\0';
 
     /* Parse node entries: "local" OR "ssh_host:/remote/bin/softgrep:/remote/target_path" */
-    char nodes[16][256];
     uint32_t n_nodes = 0u;
     size_t pos = 0u;
     while (pos < (size_t)nr && n_nodes < 16u) {
         size_t le = pos;
-        while (le < (size_t)nr && nbuf[le] != '\n') le++;
+        while (le < (size_t)nr && cws->nbuf[le] != '\n') le++;
         size_t ll = le - pos;
-        while (ll > 0u && (nbuf[pos + ll - 1u] == '\r' || nbuf[pos + ll - 1u] == ' ')) ll--;
-        if (ll > 0u && nbuf[pos] != '#' && ll < 255u) {
-            memcpy(nodes[n_nodes], nbuf + pos, ll);
-            nodes[n_nodes][ll] = '\0';
+        while (ll > 0u && (cws->nbuf[pos + ll - 1u] == '\r' || cws->nbuf[pos + ll - 1u] == ' ')) ll--;
+        if (ll > 0u && cws->nbuf[pos] != '#' && ll < 255u) {
+            memcpy(cws->nodes[n_nodes], cws->nbuf + pos, ll);
+            cws->nodes[n_nodes][ll] = '\0';
             n_nodes++;
         }
         pos = (le < (size_t)nr) ? (le + 1u) : (size_t)nr;
     }
-    if (n_nodes == 0u) return -3;
+    if (n_nodes == 0u) { munmap(cws, sizeof(SgClusterWs)); return -3; }
 
     double t0 = sg_v5_now_ms();
-    char self_bin[4096];
-    sg_resolve_sibling_bin("softgrep", self_bin, sizeof(self_bin));
+    sg_resolve_sibling_bin("softgrep", cws->self_bin, sizeof(cws->self_bin));
 
     pid_t pids[16];
     int pfds[16];
@@ -974,24 +990,23 @@ int sg_run_cluster_fanout(const char *nodes_file, const char *pattern,
             close(pfd[0]);
             dup2(pfd[1], STDOUT_FILENO);
             close(pfd[1]);
-            if (strcmp(nodes[i], "local") == 0) {
-                char *av[7] = { self_bin, (char *)"--shard", shard_arg, (char *)"--json",
+            if (strcmp(cws->nodes[i], "local") == 0) {
+                char *av[7] = { cws->self_bin, (char *)"--shard", shard_arg, (char *)"--json",
                                 (char *)pattern, (char *)target_path, NULL };
-                execv(self_bin, av);
+                execv(cws->self_bin, av);
             } else {
                 /* Format: host:remote_bin:remote_target */
                 char tmp[256];
-                strncpy(tmp, nodes[i], sizeof(tmp) - 1u);
+                strncpy(tmp, cws->nodes[i], sizeof(tmp) - 1u);
                 tmp[sizeof(tmp) - 1u] = '\0';
                 char *c1 = strchr(tmp, ':');
                 char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
                 if (c1 && c2) {
                     *c1 = '\0'; *c2 = '\0';
-                    char rcmd[1024];
-                    snprintf(rcmd, sizeof(rcmd), "nice -n 10 %s --shard %s --json '%s' '%s'",
+                    snprintf(cws->rcmd, sizeof(cws->rcmd), "nice -n 10 %s --shard %s --json '%s' '%s'",
                              c1 + 1, shard_arg, pattern, c2 + 1);
                     char *av[6] = { (char *)"ssh", (char *)"-o", (char *)"ConnectTimeout=10",
-                                    tmp, rcmd, NULL };
+                                    tmp, cws->rcmd, NULL };
                     execvp("ssh", av);
                 }
             }
@@ -1005,22 +1020,21 @@ int sg_run_cluster_fanout(const char *nodes_file, const char *pattern,
     int all_ok = 1;
     for (uint32_t i = 0u; i < n_nodes; ++i) {
         if (pids[i] < 0) { all_ok = 0; continue; }
-        char rbuf[4096];
         size_t used = 0u;
         for (;;) {
-            ssize_t r = read(pfds[i], rbuf + used, sizeof(rbuf) - 1u - used);
+            ssize_t r = read(pfds[i], cws->rbuf + used, sizeof(cws->rbuf) - 1u - used);
             if (r <= 0) break;
             used += (size_t)r;
-            if (used + 1u >= sizeof(rbuf)) break;
+            if (used + 1u >= sizeof(cws->rbuf)) break;
         }
-        rbuf[used] = '\0';
+        cws->rbuf[used] = '\0';
         close(pfds[i]);
         int ws = 0;
         (void)waitpid(pids[i], &ws, 0);
-        if (WIFEXITED(ws) && WEXITSTATUS(ws) == 0 && strstr(rbuf, "\"assigned_files\"") != NULL) {
+        if (WIFEXITED(ws) && WEXITSTATUS(ws) == 0 && strstr(cws->rbuf, "\"assigned_files\"") != NULL) {
             out_rec->nodes_succeeded++;
-            out_rec->total_assigned_files += (uint32_t)sg_json_extract_u64(rbuf, "\"assigned_files\"");
-            out_rec->total_matches += sg_json_extract_u64(rbuf, "\"matches\"");
+            out_rec->total_assigned_files += (uint32_t)sg_json_extract_u64(cws->rbuf, "\"assigned_files\"");
+            out_rec->total_matches += sg_json_extract_u64(cws->rbuf, "\"matches\"");
         } else {
             all_ok = 0;
         }
@@ -1029,5 +1043,6 @@ int sg_run_cluster_fanout(const char *nodes_file, const char *pattern,
     out_rec->nodes_total = n_nodes;
     out_rec->all_receipts_verified = (all_ok && out_rec->nodes_succeeded == n_nodes) ? 1 : 0;
     out_rec->wall_ms = sg_v5_now_ms() - t0;
+    munmap(cws, sizeof(SgClusterWs));
     return out_rec->all_receipts_verified ? 0 : 1;
 }

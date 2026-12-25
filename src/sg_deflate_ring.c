@@ -132,7 +132,9 @@ static inline int sg_huff_decode(SgBitReader *br, const SgHuffTree *ht) {
         br->bitcnt--;
         int cnt = (int)ht->count[b];
         if (code - cnt < first) {
-            return (int)ht->sym[index + (code - first)];
+            int idx = index + (code - first);
+            if (idx < 0 || (uint32_t)idx >= SG_HUFF_MAX_SYMS) { br->err = 1; return -1; }
+            return (int)ht->sym[idx];
         }
         index += cnt;
         first = (first + cnt) << 1;
@@ -222,21 +224,31 @@ static int sg_inflate_blocks(SgBitReader *br, SgZStreamSink *sk,
     }
 }
 
+typedef struct {
+    SgHuffTree lit_t;
+    SgHuffTree dist_t;
+    SgHuffTree cl_t;
+    uint8_t    lens[320];
+} SgInflateScratch;
+
 static int sg_inflate_deflate_stream(SgBitReader *br, SgZStreamSink *sk) {
-    SgHuffTree lit_t, dist_t, cl_t;
-    uint8_t lens[320];
+    SgInflateScratch *sc = (SgInflateScratch *)mmap(
+        NULL, sizeof(SgInflateScratch), PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (sc == MAP_FAILED) return -1;
+    int rc = 0;
 
     for (;;) {
         uint32_t bfinal = sg_br_bits(br, 1u);
         uint32_t btype  = sg_br_bits(br, 2u);
-        if (br->err) return -1;
+        if (br->err) { rc = -1; break; }
 
         if (btype == 0u) {
             /* Stored uncompressed block */
             sg_br_align_byte(br);
             uint32_t len  = sg_br_bits(br, 16u);
             uint32_t nlen = sg_br_bits(br, 16u);
-            if (br->err || ((len ^ 0xFFFFu) != nlen)) return -1;
+            if (br->err || ((len ^ 0xFFFFu) != nlen)) { rc = -1; break; }
             /* Flush buffered whole bytes back to pos */
             while (br->bitcnt >= 8u && len > 0u) {
                 sg_z_emit_byte(sk, (uint8_t)(br->bitbuf & 0xFFu));
@@ -244,68 +256,70 @@ static int sg_inflate_deflate_stream(SgBitReader *br, SgZStreamSink *sk) {
                 br->bitcnt -= 8u;
                 len--;
             }
-            if (br->pos + len > br->len) return -1;
+            if (br->pos + len > br->len) { rc = -1; break; }
             for (uint32_t i = 0u; i < len; ++i) {
                 sg_z_emit_byte(sk, br->src[br->pos++]);
             }
         } else if (btype == 1u) {
             /* Fixed Huffman codes (RFC-1951 3.2.6, built dynamically -> 0 static LUT!) */
-            for (uint32_t i = 0u; i <= 143u; ++i) lens[i] = 8u;
-            for (uint32_t i = 144u; i <= 255u; ++i) lens[i] = 9u;
-            for (uint32_t i = 256u; i <= 279u; ++i) lens[i] = 7u;
-            for (uint32_t i = 280u; i <= 287u; ++i) lens[i] = 8u;
-            if (!sg_huff_build(&lit_t, lens, 288u)) return -1;
-            for (uint32_t i = 0u; i < 32u; ++i) lens[i] = 5u;
-            if (!sg_huff_build(&dist_t, lens, 32u)) return -1;
-            if (sg_inflate_blocks(br, sk, &lit_t, &dist_t) != 0) return -1;
+            for (uint32_t i = 0u; i <= 143u; ++i) sc->lens[i] = 8u;
+            for (uint32_t i = 144u; i <= 255u; ++i) sc->lens[i] = 9u;
+            for (uint32_t i = 256u; i <= 279u; ++i) sc->lens[i] = 7u;
+            for (uint32_t i = 280u; i <= 287u; ++i) sc->lens[i] = 8u;
+            if (!sg_huff_build(&sc->lit_t, sc->lens, 288u)) { rc = -1; break; }
+            for (uint32_t i = 0u; i < 32u; ++i) sc->lens[i] = 5u;
+            if (!sg_huff_build(&sc->dist_t, sc->lens, 32u)) { rc = -1; break; }
+            if (sg_inflate_blocks(br, sk, &sc->lit_t, &sc->dist_t) != 0) { rc = -1; break; }
         } else if (btype == 2u) {
             /* Dynamic Huffman codes (RFC-1951 3.2.7) */
             uint32_t hlit  = sg_br_bits(br, 5u) + 257u;
             uint32_t hdist = sg_br_bits(br, 5u) + 1u;
             uint32_t hclen = sg_br_bits(br, 4u) + 4u;
-            if (br->err || hlit > 286u || hdist > 30u || hclen > 19u) return -1;
+            if (br->err || hlit > 286u || hdist > 30u || hclen > 19u) { rc = -1; break; }
             uint8_t cl_lens[19];
             memset(cl_lens, 0, sizeof(cl_lens));
             for (uint32_t k = 0u; k < hclen; ++k) {
                 cl_lens[sg_rfc1951_cl_order(k)] = (uint8_t)sg_br_bits(br, 3u);
             }
-            if (br->err || !sg_huff_build(&cl_t, cl_lens, 19u)) return -1;
+            if (br->err || !sg_huff_build(&sc->cl_t, cl_lens, 19u)) { rc = -1; break; }
             uint32_t total = hlit + hdist;
             uint32_t idx = 0u;
-            memset(lens, 0, sizeof(lens));
+            memset(sc->lens, 0, sizeof(sc->lens));
             while (idx < total) {
-                int sym = sg_huff_decode(br, &cl_t);
-                if (sym < 0 || br->err) return -1;
+                int sym = sg_huff_decode(br, &sc->cl_t);
+                if (sym < 0 || br->err) { rc = -1; break; }
                 if (sym < 16) {
-                    lens[idx++] = (uint8_t)sym;
+                    sc->lens[idx++] = (uint8_t)sym;
                 } else if (sym == 16) {
-                    if (idx == 0u) return -1;
+                    if (idx == 0u) { rc = -1; break; }
                     uint32_t rep = 3u + sg_br_bits(br, 2u);
-                    uint8_t prev = lens[idx - 1u];
-                    if (br->err || idx + rep > total) return -1;
-                    for (uint32_t r = 0u; r < rep; ++r) lens[idx++] = prev;
+                    uint8_t prev = sc->lens[idx - 1u];
+                    if (br->err || idx + rep > total) { rc = -1; break; }
+                    for (uint32_t r = 0u; r < rep; ++r) sc->lens[idx++] = prev;
                 } else if (sym == 17) {
                     uint32_t rep = 3u + sg_br_bits(br, 3u);
-                    if (br->err || idx + rep > total) return -1;
-                    for (uint32_t r = 0u; r < rep; ++r) lens[idx++] = 0u;
+                    if (br->err || idx + rep > total) { rc = -1; break; }
+                    for (uint32_t r = 0u; r < rep; ++r) sc->lens[idx++] = 0u;
                 } else if (sym == 18) {
                     uint32_t rep = 11u + sg_br_bits(br, 7u);
-                    if (br->err || idx + rep > total) return -1;
-                    for (uint32_t r = 0u; r < rep; ++r) lens[idx++] = 0u;
+                    if (br->err || idx + rep > total) { rc = -1; break; }
+                    for (uint32_t r = 0u; r < rep; ++r) sc->lens[idx++] = 0u;
                 } else {
-                    return -1;
+                    rc = -1; break;
                 }
             }
-            if (!sg_huff_build(&lit_t, lens, hlit)) return -1;
-            if (!sg_huff_build(&dist_t, lens + hlit, hdist)) return -1;
-            if (sg_inflate_blocks(br, sk, &lit_t, &dist_t) != 0) return -1;
+            if (rc != 0) break;
+            if (!sg_huff_build(&sc->lit_t, sc->lens, hlit)) { rc = -1; break; }
+            if (!sg_huff_build(&sc->dist_t, sc->lens + hlit, hdist)) { rc = -1; break; }
+            if (sg_inflate_blocks(br, sk, &sc->lit_t, &sc->dist_t) != 0) { rc = -1; break; }
         } else {
-            return -1; /* Reserved block type 3 -> fail closed */
+            rc = -1; break; /* Reserved block type 3 -> fail closed */
         }
 
         if (bfinal) break;
     }
-    return 0;
+    munmap(sc, sizeof(SgInflateScratch));
+    return rc;
 }
 
 static uint32_t sg_zidx_mac32(const SgGzipSidecarHdr40 *h) {
@@ -339,7 +353,7 @@ int sg_run_gzip_search(const char *gz_path, const char *pattern, uint8_t ignore_
     size_t gsz = (size_t)st.st_size;
     uint64_t mtime_ns = (uint64_t)st.st_mtim.tv_sec * 1000000000ULL + (uint64_t)st.st_mtim.tv_nsec;
 
-    char idx_path[4096];
+    char idx_path[1024];
     snprintf(idx_path, sizeof(idx_path), "%s.sshp-idx", gz_path);
 
     /* Fast path: check verified inbound HWM1 .sshp-idx sidecar (skips decompression on 0-hit queries!) */
